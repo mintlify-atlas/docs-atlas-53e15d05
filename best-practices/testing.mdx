@@ -1,0 +1,194 @@
+---
+title: "Testing strategies"
+description: "Approaches for testing Telegrator handlers, filters, and state transitions in isolation and end-to-end."
+---
+
+Telegrator's architecture — filters as pure attribute logic, handlers as classes with injected services, state transitions through `IStateStorage` — is designed to be testable. This page describes how to test each layer independently.
+
+---
+
+## Testing handler logic in isolation
+
+Handler classes depend on `IHandlerContainer<T>` and any injected services. The simplest approach is to mock the container and assert on the return value or on calls made to the container's methods.
+
+Using [NSubstitute](https://nsubstitute.github.io) as an example:
+
+```csharp
+using NSubstitute;
+using Xunit;
+
+public class StartHandlerTests
+{
+    [Fact]
+    public async Task Execute_ReturnsOk_AndReplies()
+    {
+        // Arrange
+        var userRepository = Substitute.For<IUserRepository>();
+        var container = Substitute.For<IHandlerContainer<Message>>();
+
+        var message = new Message { From = new User { Id = 42 } };
+        container.Input.Returns(message);
+
+        var handler = new StartHandler(userRepository);
+
+        // Act
+        var result = await handler.Execute(container, CancellationToken.None);
+
+        // Assert
+        Assert.True(result.IsPositive);
+        await userRepository.Received(1).EnsureExistsAsync(42, Arg.Any<CancellationToken>());
+    }
+}
+```
+
+<Tip>
+Design handlers to delegate domain logic to injected services. This keeps the test surface for each handler small — verify that the handler calls the right service methods with the right arguments, not that the service works correctly.
+</Tip>
+
+---
+
+## Mocking IHandlerContainer\<T\>
+
+`IHandlerContainer<T>` exposes the current update, bot client, and helper methods (`Reply`, `Responce`, etc.). Mock the properties your handler reads and verify the calls it makes:
+
+```csharp
+[Fact]
+public async Task EchoHandler_RepliesWithInputText()
+{
+    // Arrange
+    var container = Substitute.For<IHandlerContainer<Message>>();
+    var message = new Message { Text = "Hello" };
+    container.Input.Returns(message);
+
+    // Act
+    var result = await EchoHandlerMethod(container, CancellationToken.None);
+
+    // Assert
+    Assert.True(result.IsPositive);
+    await container.Received(1).Reply(
+        "You said: \"Hello\"",
+        Arg.Any<CancellationToken>());
+}
+```
+
+---
+
+## Testing filters
+
+Filters implement `CanPass(FilterExecutionContext<T> context)`, which is a synchronous method with no side effects. Tests for filters are straightforward:
+
+```csharp
+public class AdminOnlyAttributeTests
+{
+    [Fact]
+    public void CanPass_ReturnsFalse_ForNonAdmin()
+    {
+        // Arrange
+        var filter = new AdminOnlyAttribute();
+        filter.AddAdmin(999);
+
+        var message = new Message { From = new User { Id = 123 } };
+        var context = new FilterExecutionContext<Message>(message, botInfo: null!);
+
+        // Act
+        bool result = filter.CanPass(context);
+
+        // Assert
+        Assert.False(result);
+    }
+
+    [Fact]
+    public void CanPass_ReturnsTrue_ForRegisteredAdmin()
+    {
+        var filter = new AdminOnlyAttribute();
+        filter.AddAdmin(42);
+
+        var message = new Message { From = new User { Id = 42 } };
+        var context = new FilterExecutionContext<Message>(message, botInfo: null!);
+
+        Assert.True(filter.CanPass(context));
+    }
+}
+```
+
+Because `CanPass` is pure logic (no async, no I/O), you do not need to mock any infrastructure.
+
+<Note>
+Filters that use `HostedTelegramBotInfo` to resolve DI services require a mock or stub `IServiceProvider` in the `FilterExecutionContext`. Keep DI-dependent filter logic minimal to simplify tests.
+</Note>
+
+---
+
+## Testing state transitions
+
+Replace the default `IStateStorage` with an in-memory stub to test state machine flows without a database or Redis instance:
+
+```csharp
+public class InMemoryStateStorage : IStateStorage
+{
+    private readonly Dictionary<string, string> _store = new();
+
+    public Task SetAsync<T>(string key, T state, CancellationToken ct)
+    {
+        _store[key] = JsonSerializer.Serialize(state);
+        return Task.CompletedTask;
+    }
+
+    public Task<T?> GetAsync<T>(string key, CancellationToken ct)
+    {
+        if (_store.TryGetValue(key, out var json))
+            return Task.FromResult(JsonSerializer.Deserialize<T>(json));
+        return Task.FromResult(default(T));
+    }
+
+    public Task DeleteAsync(string key, CancellationToken ct = default)
+    {
+        _store.Remove(key);
+        return Task.CompletedTask;
+    }
+}
+```
+
+Register this implementation in your test's DI setup instead of `RedisStateStorage` or the default in-memory storage.
+
+---
+
+## Integration testing with TelegratorClient
+
+For end-to-end tests that exercise the full update pipeline — router, filter evaluation, handler execution — create a `TelegratorClient` and submit synthetic `Update` objects directly:
+
+```csharp
+public class BotIntegrationTests
+{
+    [Fact]
+    public async Task StartCommand_TriggersStartHandler()
+    {
+        // Arrange
+        var bot = new TelegratorClient("TEST_TOKEN");
+        var receivedReplies = new List<string>();
+
+        bot.Handlers.AddHandler<StartHandler>();
+
+        var update = new Update
+        {
+            Id = 1,
+            Message = new Message
+            {
+                Text = "/start",
+                From = new User { Id = 1, IsBot = false, FirstName = "Test" },
+                Chat = new Chat { Id = 1, Type = ChatType.Private }
+            }
+        };
+
+        // Act
+        await bot.UpdateRouter.RouteUpdateAsync(update, CancellationToken.None);
+
+        // Assert
+        // Verify via captured output, mocked bot client, or state inspection
+    }
+}
+```
+
+<Warning>
+Integration tests against a real bot token will make live API calls. Use a test bot token from [@BotFather](https://t.me/BotFather) and a dedicated test chat, or mock the underlying `ITelegramBotClient`.
+</Warning>

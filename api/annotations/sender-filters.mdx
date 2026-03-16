@@ -1,0 +1,197 @@
+---
+title: 'Sender filter attributes'
+description: 'Attributes for filtering message updates based on who sent the message — by user ID, username, display name, or account type.'
+---
+
+Sender filter attributes extend `MessageFilterAttribute` and inspect the `From` field of the message — the Telegram user who sent it. A message without a valid sender is rejected by all sender filters.
+
+## `FromUserIdAttribute`
+
+Filters messages from a specific Telegram user by their numeric ID.
+
+```csharp
+public class FromUserIdAttribute(long userId) : MessageFilterAttribute
+```
+
+<ParamField path="userId" type="long" required>
+  The numeric Telegram user ID to match.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[FromUserId(123456789L)]
+public class AdminHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Admin command received.");
+    }
+}
+```
+
+---
+
+## `FromUsernameAttribute`
+
+Filters messages from a sender with a specific `@username`.
+
+```csharp
+public class FromUsernameAttribute : MessageFilterAttribute
+```
+
+Two overloads are available:
+
+<ParamField path="username" type="string" required>
+  The username to match. The `@` prefix is not required.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison">
+  Comparison semantics. When omitted, `InvariantCulture` is used. Usernames on Telegram are case-insensitive, so consider `StringComparison.OrdinalIgnoreCase`.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[FromUsername("johndoe", StringComparison.OrdinalIgnoreCase)]
+public class JohnHandler : MessageHandler { ... }
+```
+
+---
+
+## `FromUserAttribute`
+
+Filters messages by the sender's first name and optionally their last name.
+
+```csharp
+public class FromUserAttribute : MessageFilterAttribute
+```
+
+Four overloads:
+
+#### First name only
+
+<ParamField path="firstName" type="string" required>
+  The sender's first name.
+</ParamField>
+
+#### First name with comparison
+
+<ParamField path="firstName" type="string" required>
+  The sender's first name.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" required>
+  Comparison semantics.
+</ParamField>
+
+#### First and last name
+
+<ParamField path="firstName" type="string" required>
+  The sender's first name.
+</ParamField>
+
+<ParamField path="lastName" type="string?" required>
+  The sender's last name. Pass `null` to match any last name.
+</ParamField>
+
+#### First name, last name, and comparison
+
+<ParamField path="firstName" type="string" required>
+  The sender's first name.
+</ParamField>
+
+<ParamField path="lastName" type="string?" required>
+  The sender's last name.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" required>
+  Comparison semantics.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[FromUser("Alice", "Smith")]
+public class AliceSmithHandler : MessageHandler { ... }
+```
+
+---
+
+## `FromBotAttribute`
+
+Filters messages sent by other bots.
+
+```csharp
+public class FromBotAttribute() : MessageFilterAttribute
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[FromBot]
+public class BotMessageHandler : MessageHandler { ... }
+```
+
+---
+
+## `NotFromBotAttribute`
+
+Filters messages sent by human users (not bots). This is the logical inverse of `FromBotAttribute`.
+
+```csharp
+public class NotFromBotAttribute() : MessageFilterAttribute
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[NotFromBot]
+public class HumanOnlyHandler : MessageHandler { ... }
+```
+
+---
+
+## `FromPremiumUserAttribute`
+
+Filters messages sent by Telegram Premium subscribers.
+
+```csharp
+public class FromPremiumUserAttribute() : MessageFilterAttribute
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[FromPremiumUser]
+public class PremiumHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Premium feature unlocked!");
+    }
+}
+```
+
+---
+
+## Combining sender filters
+
+```csharp
+// Messages from a premium user whose username is "vip_user"
+[MessageHandler]
+[FromPremiumUser]
+[FromUsername("vip_user")]
+public class VipHandler : MessageHandler { ... }
+```
+
+<Note>
+  Messages that have no `From` field (e.g. anonymous channel posts) will not pass any sender filter.
+</Note>
+
+---
+
+## See also
+
+- [Message filter attributes](/api/annotations/message-filters)
+- [Chat filter attributes](/api/annotations/chat-filters)

@@ -1,0 +1,171 @@
+---
+title: "Webhook deployment"
+description: "Deploy your Telegrator bot as an ASP.NET Core application that receives updates via webhook."
+---
+
+Long-polling is convenient during development, but for production deployments you should use webhooks. Telegram pushes each update to your server's HTTPS endpoint, which means your bot processes updates immediately without polling delay and at lower resource cost.
+
+The `Telegrator.Hosting.Web` package provides webhook hosting built on top of ASP.NET Core.
+
+## Installation
+
+```shell
+dotnet add package Telegrator.Hosting.Web
+```
+
+Requires .NET >= 10.0 and an ASP.NET Core application with an HTTPS endpoint reachable from the internet.
+
+## Core components
+
+| Type | Role |
+|---|---|
+| `TelegramBotWebHost` | Implements `IHost` and `IApplicationBuilder`. Wraps `WebApplication` and handles webhook registration with Telegram. |
+| `TelegramBotWebHostBuilder` | Builder returned by `TelegramBotWebHost.CreateBuilder()`. |
+| `WebhookerOptions` | Webhook-specific configuration: URL, secret token, connection limits, and pending update policy. |
+
+## WebhookerOptions reference
+
+Configure these options via `appsettings.json` under the `WebhookerOptions` key:
+
+| Property | Type | Default | Description |
+|---|---|---|---|
+| `WebhookUri` | `string` | `""` | The HTTPS URL Telegram will POST updates to. |
+| `SecretToken` | `string?` | `null` | Optional secret sent in `X-Telegram-Bot-Api-Secret-Token` on every webhook request. Use this to verify requests come from Telegram. |
+| `MaxConnections` | `int` | `40` | Maximum simultaneous HTTPS connections Telegram maintains to your webhook endpoint (1–100). |
+| `DropPendingUpdates` | `bool` | `false` | When `true`, discards all updates queued while the bot was offline on the next webhook registration. |
+
+## Setup
+
+<Steps>
+  <Step title="Create the builder">
+    ```csharp
+    using Telegrator.Hosting.Web;
+
+    var webOptions = new WebApplicationOptions();
+    var builder = TelegramBotWebHost.CreateBuilder(webOptions);
+    ```
+  </Step>
+  <Step title="Register services and handlers">
+    ```csharp
+    builder.Services.AddSingleton<IMyService, MyService>();
+    builder.Handlers.AddHandler<StartHandler>();
+    // or
+    builder.Handlers.CollectHandlersDomainWide();
+    ```
+  </Step>
+  <Step title="Build and start">
+    ```csharp
+    var host = builder.Build();
+    await host.StartAsync();
+    ```
+  </Step>
+</Steps>
+
+## Configuration via appsettings.json
+
+Webhook hosting requires both `TelegratorOptions` (for the bot token) and `WebhookerOptions` (for the webhook URL and settings):
+
+```json
+{
+  "TelegratorOptions": {
+    "Token": "YOUR_BOT_TOKEN"
+  },
+
+  "WebhookerOptions": {
+    "WebhookUri": "https://your-domain.com/webhook",
+    "SecretToken": "your-secret-token",
+    "MaxConnections": 40,
+    "DropPendingUpdates": true
+  },
+
+  "HostOptions": {
+    "ShutdownTimeout": 10,
+    "BackgroundServiceExceptionBehavior": "StopHost"
+  },
+
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Telegrator": "Debug"
+    }
+  }
+}
+```
+
+## Complete example
+
+```csharp
+using Telegrator.Hosting.Web;
+using Microsoft.AspNetCore.Builder;
+
+// --- Handlers ---
+
+[CommandHandler]
+[CommandAlias("start")]
+public class StartHandler : CommandHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Welcome! The bot is running via webhook.");
+        return Ok;
+    }
+}
+
+// --- Program ---
+
+var builder = TelegramBotWebHost.CreateBuilder(new WebApplicationOptions
+{
+    Args = args
+});
+
+builder.Services.AddSingleton<IMyService, MyService>();
+builder.Handlers.CollectHandlersDomainWide();
+
+var host = builder.Build();
+await host.StartAsync();
+```
+
+## Webhook vs long-polling
+
+<Tabs>
+  <Tab title="Webhook">
+    - Updates delivered immediately by Telegram
+    - Lower resource use — no polling loop
+    - Requires a public HTTPS URL
+    - Required for high-traffic bots
+    - Use `Telegrator.Hosting.Web`
+  </Tab>
+  <Tab title="Long-polling">
+    - Works behind NAT and firewalls
+    - No TLS certificate required
+    - Ideal for development and low-traffic bots
+    - Slight delivery delay (poll interval)
+    - Use `Telegrator.Hosting`
+  </Tab>
+</Tabs>
+
+## Production considerations
+
+<AccordionGroup>
+  <Accordion title="TLS certificate">
+    Telegram only delivers webhook updates to HTTPS endpoints. You need a valid TLS certificate from a trusted CA. Self-signed certificates require uploading the certificate to Telegram via the `setWebhook` API call, which the framework handles automatically when you provide the certificate path.
+  </Accordion>
+  <Accordion title="Secret token">
+    Set `SecretToken` in `WebhookerOptions` and verify the `X-Telegram-Bot-Api-Secret-Token` header on every incoming request. The framework validates this header automatically. Use a random string of 1–256 characters (A–Z, a–z, 0–9, `_`, `-`).
+  </Accordion>
+  <Accordion title="DropPendingUpdates">
+    Set `DropPendingUpdates: true` for the first deployment or after a long downtime to avoid processing a large backlog of stale updates.
+  </Accordion>
+  <Accordion title="MaxConnections">
+    The default of `40` suits most bots. Lower it to reduce load on your server; raise it (up to `100`) if your bot handles very high traffic and your server can support the concurrency.
+  </Accordion>
+  <Accordion title="Slim builder variant">
+    For minimal APIs and trimmed deployments, use `TelegramBotWebHost.CreateSlimBuilder(options)` instead of `CreateBuilder`. It uses `WebApplication.CreateSlimBuilder` internally, reducing the default middleware pipeline.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+The `TelegramBotWebHost` registers the webhook endpoint route automatically. You do not need to call `app.MapPost` or configure routing manually.
+</Note>

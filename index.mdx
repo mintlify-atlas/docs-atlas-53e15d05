@@ -1,97 +1,118 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Telegrator"
+description: "A modern C# framework for building Telegram bots with aspect-oriented design, mediator-based dispatching, and declarative filter attributes."
 ---
 
-## Setting up
-
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Build your first Telegram bot in minutes with Telegrator.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install via NuGet and set up your project.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Core Concepts" icon="book" href="/concepts/handler-system">
+    Understand handlers, filters, state management, and aspects.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/telegrator-client">
+    Full reference for all classes, attributes, and interfaces.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What is Telegrator?
 
-Everything you need to create world-class documentation.
+Telegrator is a modern C# framework for building Telegram bots, inspired by **Aspect-Oriented Programming (AOP)** and the **mediator pattern**. It lets you write bot logic as independent, composable handler classes decorated with filter attributes — no more monolithic switch/case blocks or tangled state machines.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+```csharp quickstart.cs
+using Telegrator;
+using Telegrator.Handlers;
+using Telegrator.Annotations;
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
 
-## Need inspiration?
+[MessageHandler]
+[ChatType(ChatType.Private)]
+[TextContains("hello", StringComparison.InvariantCultureIgnoreCase)]
+public class HelloHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Hello! Nice to meet you!");
+        return Ok;
+    }
+}
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+var bot = new TelegratorClient("<YOUR_BOT_TOKEN>");
+bot.Handlers.AddHandler<HelloHandler>();
+bot.StartReceiving();
+Console.ReadLine();
+```
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Aspect-oriented handlers" icon="layer-group">
+    Each handler is an independent, focused class decorated with filter attributes that declaratively specify when it should run.
+  </Card>
+  <Card title="Mediator-based dispatching" icon="arrows-split-up-and-left">
+    All Telegram updates flow through a central `UpdateRouter` that selects, prioritizes, and executes the right handlers.
+  </Card>
+  <Card title="Declarative filters" icon="filter">
+    Compose filters for text content, senders, chat types, commands, states, and regex patterns — with AND/OR/NOT logic.
+  </Card>
+  <Card title="Built-in state management" icon="database">
+    Multi-step conversations (wizards, quizzes, forms) with enum, numeric, and string state machines — no manual state tracking.
+  </Card>
+  <Card title="Awaiting mechanism" icon="clock">
+    Pause a handler mid-execution and await the user's next message or callback query inline.
+  </Card>
+  <Card title="AOP processors" icon="gears">
+    Attach pre- and post-execution processors to handlers for logging, validation, authorization, and metrics.
+  </Card>
+  <Card title="Branching handlers" icon="code-branch">
+    A single class with multiple annotated methods — each acting as a separate handler entry point with its own filters.
+  </Card>
+  <Card title="Flexible hosting" icon="server">
+    Run as a console app, a .NET hosted service, or an ASP.NET Core webhook — all with the same handler code.
+  </Card>
+</CardGroup>
+
+## Install in seconds
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator
+```
+
+```bash Package Manager
+NuGet\Install-Package Telegrator
+```
+
+</CodeGroup>
+
+<Note>
+Telegrator targets .NET Standard 2.1, so it works with .NET 5+, .NET Core 2+, and .NET Framework 4.6.1+. For hosting integrations, .NET Core 10.0+ is required.
+</Note>
+
+## Explore the docs
+
+<CardGroup cols={3}>
+  <Card title="Handler system" icon="hand" href="/concepts/handler-system">
+    Learn how handlers are discovered, filtered, and executed.
+  </Card>
+  <Card title="Filter system" icon="filter" href="/concepts/filter-system">
+    Master declarative filters and combinators.
+  </Card>
+  <Card title="State management" icon="diagram-project" href="/concepts/state-management">
+    Build multi-step conversations with state machines.
+  </Card>
+  <Card title="Guides" icon="map" href="/guides/commands">
+    Practical step-by-step guides for common use cases.
+  </Card>
+  <Card title="Packages" icon="box" href="/packages/telegrator-hosting">
+    Hosting, webhook, Redis state, and localization packages.
+  </Card>
+  <Card title="API reference" icon="terminal" href="/api/telegrator-client">
+    Full API documentation for every public type.
+  </Card>
+</CardGroup>

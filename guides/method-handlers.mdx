@@ -1,0 +1,193 @@
+---
+title: "Method handlers"
+description: "Register static methods as handlers without defining a full handler class."
+---
+
+Method handlers (also called implicit handlers) let you write a handler as a plain static method and register it directly, without creating a dedicated handler class. They use the same attribute-based filtering system and support the same features as class-based handlers.
+
+## Method signature
+
+A method handler must:
+
+1. Return `Task<Result>`
+2. Accept `IHandlerContainer<T>` as the first parameter, where `T` matches the update type (`Message`, `CallbackQuery`, etc.)
+3. Accept `CancellationToken` as the second parameter
+4. Be annotated with the same handler and filter attributes used on class handlers
+
+```csharp
+[MessageHandler]
+[TextStartsWith("/", Modifiers = FilterModifier.Not)]
+private static async Task<Result> EchoHandler(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    await container.Reply(
+        $"You said: \"{container.Input.Text}\"",
+        cancellationToken: cancellationToken);
+    return Ok;
+}
+```
+
+## Registration with AddMethod
+
+Register method handlers on the builder's `Handlers` collection using `AddMethod<T>()`, where `T` is the update type:
+
+```csharp
+builder.Handlers.AddMethod<Message>(EchoHandler);
+builder.Handlers.AddMethod<Message>(MenuHandler);
+builder.Handlers.AddMethod<CallbackQuery>(Option1Handler);
+```
+
+You can also register methods on `bot.Handlers` when using `TelegratorClient` directly.
+
+## Extension methods on IHandlerContainer
+
+Inside a method handler you use extension methods on `container` instead of the inherited helper methods available in class handlers:
+
+| Extension method | Equivalent class method |
+|---|---|
+| `container.Reply(...)` | `Reply(...)` |
+| `container.Response(...)` | `Responce(...)` |
+| `container.AnswerCallbackQuery(...)` | `Answer(...)` |
+| `container.EditMessage(...)` | `EditMessage(...)` |
+
+## Full example: echo, menu, and callback handlers
+
+```csharp
+// Echo handler — matches any non-command message
+[MessageHandler]
+[TextStartsWith("/", Modifiers = FilterModifier.Not)]
+private static async Task<Result> EchoHandler(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    await container.Reply(
+        $"You said: \"{container.Input.Text}\"",
+        cancellationToken: cancellationToken);
+    return Ok;
+}
+
+// Menu command — sends an inline keyboard
+[CommandHandler]
+[CommandAlias("menu")]
+private static async Task<Result> MenuHandler(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    var keyboard = new InlineKeyboardMarkup(new[]
+    {
+        InlineKeyboardButton.WithCallbackData("Option 1", "option1"),
+        InlineKeyboardButton.WithCallbackData("Option 2", "option2")
+    });
+
+    await container.Reply(
+        "Choose an option:",
+        replyMarkup: keyboard,
+        cancellationToken: cancellationToken);
+    return Ok;
+}
+
+// Callback handler — handles the first option
+[CallbackQueryHandler]
+[CallbackData("option1")]
+private static async Task<Result> Option1Handler(
+    IHandlerContainer<CallbackQuery> container,
+    CancellationToken cancellationToken)
+{
+    await container.AnswerCallbackQuery(
+        "You selected Option 1!",
+        cancellationToken: cancellationToken);
+    await container.EditMessage("You selected Option 1!");
+    return Ok;
+}
+
+// Register all three methods
+builder.Handlers.AddMethod<Message>(EchoHandler);
+builder.Handlers.AddMethod<Message>(MenuHandler);
+builder.Handlers.AddMethod<CallbackQuery>(Option1Handler);
+```
+
+## State management with method handlers
+
+Method handlers support the same state management patterns as class handlers:
+
+```csharp
+public enum UserState
+{
+    Start = SpecialState.NoState,
+    WaitingForName,
+    WaitingForAge
+}
+
+[CommandHandler]
+[CommandAlias("register")]
+[State<UserState>(UserState.Start)]
+private static async Task<Result> StartRegistration(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    StateStorage.GetStateMachine<UserState>().BySenderId().Advance();
+    await container.Reply("Please enter your name:", cancellationToken: cancellationToken);
+    return Ok;
+}
+
+[MessageHandler]
+[State<UserState>(UserState.WaitingForName)]
+private static async Task<Result> HandleName(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    var name = container.Input.Text;
+    StateStorage.GetStateMachine<UserState>().BySenderId().Advance();
+    await container.Reply(
+        $"Hello {name}! Please enter your age:",
+        cancellationToken: cancellationToken);
+    return Ok;
+}
+
+[MessageHandler]
+[State<UserState>(UserState.WaitingForAge)]
+private static async Task<Result> HandleAge(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    if (int.TryParse(container.Input.Text, out int age))
+    {
+        container.DeleteEnumState<UserState>();
+        await container.Reply(
+            $"Registration complete! Age recorded: {age}",
+            cancellationToken: cancellationToken);
+    }
+    else
+    {
+        await container.Reply(
+            "Please enter a valid age (number):",
+            cancellationToken: cancellationToken);
+    }
+    return Ok;
+}
+
+builder.Handlers.AddMethod<Message>(StartRegistration);
+builder.Handlers.AddMethod<Message>(HandleName);
+builder.Handlers.AddMethod<Message>(HandleAge);
+```
+
+## When to prefer method handlers over class handlers
+
+<AccordionGroup>
+  <Accordion title="Prefer method handlers when...">
+    - The handler logic is small enough to fit cleanly in one method
+    - You are prototyping or building a quick bot without complex structure
+    - You want to group several simple handlers in a single file without inheritance boilerplate
+  </Accordion>
+  <Accordion title="Prefer class handlers when...">
+    - The handler is complex and benefits from private helper methods
+    - You need constructor injection of services (requires `Telegrator.Hosting`)
+    - You want to implement `IPreProcessor` or `IPostProcessor` directly on the handler
+    - You need the `BranchingCommandHandler` `Arguments` property
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+Method handlers do not support constructor dependency injection. If your handler needs DI services, use a class handler with `Telegrator.Hosting`, or access services through a DI-integrated filter.
+</Note>

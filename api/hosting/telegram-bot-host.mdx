@@ -1,0 +1,170 @@
+---
+title: 'TelegramBotHost'
+description: 'The long-polling host for a Telegrator bot. Wraps the .NET Generic Host and wires up the update router and Telegram bot client.'
+---
+
+## Class declaration
+
+```csharp
+public class TelegramBotHost : IHost, ITelegratorBot
+```
+
+`TelegramBotHost` is in the `Telegrator.Hosting` namespace. It proxies a `HostApplicationBuilder`-based `IHost` and exposes the Telegrator update router alongside the standard host lifecycle.
+
+## Static factory methods
+
+### CreateBuilder()
+
+```csharp
+public static TelegramBotHostBuilder CreateBuilder()
+```
+
+Creates a `TelegramBotHostBuilder` with default configuration, services, and long-polling update receiving. This is the standard entry point for most bots.
+
+<ResponseField name="returns" type="TelegramBotHostBuilder">
+  A builder pre-configured with default services and a long-polling receiver.
+</ResponseField>
+
+### CreateBuilder(HostApplicationBuilderSettings?)
+
+```csharp
+public static TelegramBotHostBuilder CreateBuilder(HostApplicationBuilderSettings? settings)
+```
+
+Creates a `TelegramBotHostBuilder` using the provided host settings.
+
+<ParamField path="settings" type="HostApplicationBuilderSettings?">
+  Host configuration settings such as environment name, content root, and command-line arguments. Pass `null` to use defaults.
+</ParamField>
+
+<ResponseField name="returns" type="TelegramBotHostBuilder">
+  A builder configured with the provided settings and a long-polling receiver.
+</ResponseField>
+
+### CreateEmptyBuilder()
+
+```csharp
+public static TelegramBotHostBuilder CreateEmptyBuilder()
+public static TelegramBotHostBuilder CreateEmptyBuilder(HostApplicationBuilderSettings? settings)
+```
+
+Creates an empty `TelegramBotHostBuilder` with no pre-registered services or update receiving scheme. Use this when you need full control over every registered service.
+
+<ResponseField name="returns" type="TelegramBotHostBuilder">
+  A builder with no default services or receivers.
+</ResponseField>
+
+## Properties
+
+<ResponseField name="Services" type="IServiceProvider">
+  The application's dependency injection container. Available after the host is built.
+</ResponseField>
+
+<ResponseField name="UpdateRouter" type="IUpdateRouter">
+  The update router that dispatches incoming Telegram updates to registered handlers.
+</ResponseField>
+
+<ResponseField name="Logger" type="ILogger<TelegramBotHost>">
+  The logger for this host instance.
+</ResponseField>
+
+## Lifecycle methods
+
+### StartAsync
+
+```csharp
+public async Task StartAsync(CancellationToken cancellationToken = default)
+```
+
+Starts the host, which begins polling for Telegram updates and starts all registered `IHostedService` instances.
+
+### StopAsync
+
+```csharp
+public async Task StopAsync(CancellationToken cancellationToken = default)
+```
+
+Stops the host gracefully, stopping all hosted services and the update receiver.
+
+## TelegramBotHostBuilder
+
+`CreateBuilder()` returns a `TelegramBotHostBuilder`, which implements `ITelegramBotHostBuilder` and exposes the following members for registration before `Build()` is called:
+
+<ResponseField name="Handlers" type="IHandlersCollection">
+  Register handler types here before calling `Build()`.
+</ResponseField>
+
+<ResponseField name="Services" type="IServiceCollection">
+  Standard .NET DI container for registering your own services.
+</ResponseField>
+
+<ResponseField name="Configuration" type="IConfigurationManager">
+  Access and extend the application configuration (appsettings.json, environment variables, etc.).
+</ResponseField>
+
+<ResponseField name="Logging" type="ILoggingBuilder">
+  Configure logging providers.
+</ResponseField>
+
+<ResponseField name="Environment" type="IHostEnvironment">
+  Information about the hosting environment (Development, Production, etc.).
+</ResponseField>
+
+### Build()
+
+```csharp
+public TelegramBotHost Build()
+```
+
+Builds and returns a `TelegramBotHost`. Call this after all handlers and services are registered.
+
+## Complete example
+
+```csharp
+using Telegrator.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+
+// 1. Create the builder
+var builder = TelegramBotHost.CreateBuilder();
+
+// 2. Register services
+builder.Services.AddSingleton<IMyService, MyService>();
+builder.Services.Configure<BotConfiguration>(builder.Configuration.GetSection("Bot"));
+
+// 3. Register handlers
+builder.Handlers.AddHandler<WelcomeHandler>();
+builder.Handlers.AddHandler<EchoHandler>();
+
+// 4. Build and run
+using var host = builder.Build();
+await host.StartAsync();
+
+Console.CancelKeyPress += async (_, e) =>
+{
+    e.Cancel = true;
+    await host.StopAsync();
+};
+
+await Task.Delay(Timeout.Infinite);
+```
+
+## DI container setup
+
+All standard `IServiceCollection` extension methods work on `builder.Services`. Services registered here are available through `HostedTelegramBotInfo.Services` inside filters and processors.
+
+```csharp
+// Register typed HTTP client
+builder.Services.AddHttpClient<ITelegramApiClient, TelegramApiClient>();
+
+// Register options
+builder.Services.Configure<RateLimitOptions>(
+    builder.Configuration.GetSection("RateLimit"));
+
+// Register custom state storage
+builder.Services.AddStateStorage<RedisStateStorage>();
+```
+
+## See also
+
+- [TelegramBotWebHost](/api/hosting/telegram-bot-web-host) — webhook-based hosting
+- [HostedTelegramBotInfo](/api/hosting/hosted-bot-info) — access DI services inside handlers

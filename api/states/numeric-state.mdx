@@ -1,0 +1,159 @@
+---
+title: 'Numeric state'
+description: 'Managing integer-based state in Telegrator using IStateStorage directly with int values.'
+---
+
+Numeric state lets you track which step in a flow a user is on using plain `int` values. Unlike `EnumStateMachine<T>`, there is no dedicated machine class for integers — you read and write numeric state directly through `IStateStorage`.
+
+## Storing and reading numeric state
+
+All state is stored by a string key that you derive from the update using a resolver:
+
+```csharp
+// Resolve the key for the current sender
+string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+
+// Write
+await StateStorage.SetAsync(key, 1);
+
+// Read
+int? current = await StateStorage.GetAsync<int>(key);
+
+// Delete
+await StateStorage.DeleteAsync(key);
+```
+
+<Note>
+  `GetAsync<T>` returns `null` (the default for nullable types) when no value has been stored for the key, not zero. Always handle the `null` case.
+</Note>
+
+---
+
+## Filtering by numeric state
+
+Use `StateAttribute<TKey, int>` to route an update to a handler only when the stored integer equals a specific value:
+
+```csharp
+[MessageHandler]
+[State<SenderIdResolver, int>(1)]
+public class StepOneHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        // Advance to step 2
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, 2);
+
+        await Reply("Step 1 done. Moving to step 2.");
+    }
+}
+```
+
+---
+
+## Step-by-step wizard example
+
+```csharp
+// /wizard — start the wizard at step 1
+[CommandHandler]
+[CommandAllias("wizard")]
+public class StartWizard : CommandHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, 1);
+        await Reply("Wizard started! Enter your full name.");
+    }
+}
+
+// Step 1 — collect name
+[MessageHandler]
+[State<SenderIdResolver, int>(1)]
+public class WizardStep1 : MessageHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, 2);
+        await Reply($"Name saved: {Input.Text}. Now enter your city.");
+    }
+}
+
+// Step 2 — collect city
+[MessageHandler]
+[State<SenderIdResolver, int>(2)]
+public class WizardStep2 : MessageHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, 3);
+        await Reply($"City saved: {Input.Text}. Finally, enter your phone number.");
+    }
+}
+
+// Step 3 — finish
+[MessageHandler]
+[State<SenderIdResolver, int>(3)]
+public class WizardStep3 : MessageHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.DeleteAsync(key);  // clear state
+        await Reply("All done! Your information has been saved.");
+    }
+}
+```
+
+---
+
+## Advancing and retreating
+
+Because there is no `EnumStateMachine` for integers, you implement progression by reading and incrementing the value yourself:
+
+```csharp
+string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+int current = await StateStorage.GetAsync<int>(key) ?? 0;
+await StateStorage.SetAsync(key, current + 1);  // advance
+```
+
+```csharp
+int current = await StateStorage.GetAsync<int>(key) ?? 0;
+if (current > 1)
+    await StateStorage.SetAsync(key, current - 1);  // retreat
+```
+
+---
+
+## Clearing numeric state
+
+Call `DeleteAsync` to remove the key entirely, returning the user to a no-state condition:
+
+```csharp
+await StateStorage.DeleteAsync(new SenderIdResolver().ResolveKey(HandlingUpdate));
+```
+
+A handler with `State<SenderIdResolver, int>(1)` will not match until you call `SetAsync` again.
+
+---
+
+## Key naming
+
+The key you pass to `IStateStorage` is a raw string. Nothing prevents key collisions between different state types stored for the same user. A simple convention is to prefix with the feature name:
+
+```csharp
+string key = $"wizard:{new SenderIdResolver().ResolveKey(HandlingUpdate)}";
+```
+
+`EnumStateMachine<T>` already handles this by formatting its key as `"EnumTypeName:resolvedKey"` — the same approach is recommended for manual numeric and string state.
+
+---
+
+## See also
+
+- [State machine](/api/states/state-machine)
+- [Enum state](/api/states/enum-state)
+- [String state](/api/states/string-state)
+- [State filter attributes](/api/annotations/state-filters)

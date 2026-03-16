@@ -1,0 +1,140 @@
+---
+title: "Performance"
+description: "Configuration settings and handler design choices that affect bot throughput and resource usage."
+---
+
+Telegrator processes updates concurrently and evaluates filters before instantiating handlers, which gives you fine-grained control over both throughput and resource consumption. This page covers the knobs available and the tradeoffs involved.
+
+---
+
+## MaximumParallelWorkingHandlers
+
+By default there is no limit on how many handlers can run simultaneously. Set `MaximumParallelWorkingHandlers` to cap concurrency when handlers access shared resources that do not scale well under parallel load:
+
+```csharp
+var options = new TelegratorOptions
+{
+    MaximumParallelWorkingHandlers = 20, // null = unlimited
+    ExclusiveAwaitingHandlerRouting = true,
+    ExceptIntersectingCommandAliases = true
+};
+
+var bot = new TelegratorClient("<BOT_TOKEN>", options);
+```
+
+Or through `appsettings.json` when using `Telegrator.Hosting`:
+
+```json
+{
+  "TelegratorOptions": {
+    "Token": "YOUR_BOT_TOKEN",
+    "MaximumParallelWorkingHandlers": 20
+  }
+}
+```
+
+**Choosing a value:** Start with a multiple of your CPU core count. Reduce if you observe database connection exhaustion or high memory pressure; increase if your handlers are mostly I/O-bound and CPU utilization is low.
+
+---
+
+## Handler importance and execution order
+
+Telegrator orders handler execution using two independent values:
+
+| Value | Set by | Purpose |
+|---|---|---|
+| `Importance` | Framework (automatic) | Ensures `CommandHandler` (1) runs before `MessageHandler` (0) and `AnyUpdateHandler` (-1). |
+| `Priority` | Developer | Controls order within the same importance tier. Higher numbers run first. |
+
+```csharp
+[MessageHandler(Priority = 10)] // Runs before Priority = 0 handlers
+public class HighPriorityHandler : MessageHandler { /* … */ }
+
+[MessageHandler(Priority = 0)]  // Default priority
+public class NormalHandler : MessageHandler { /* … */ }
+
+[MessageHandler(Priority = -10)] // Runs last
+public class FallbackHandler : MessageHandler { /* … */ }
+```
+
+Use priority to control which handler gets first access to an update when multiple handlers match the same filters. Avoid assigning priorities unless you have a clear reason; arbitrary ordering makes the system harder to reason about.
+
+---
+
+## Filter evaluation performance
+
+Filters are evaluated **before** handler classes are instantiated. This means a handler whose filters all fail never incurs the cost of object creation or DI resolution.
+
+To take advantage of this:
+
+- **Put the cheapest filters first.** Telegrator evaluates filters in attribute declaration order. A fast `[ChatType]` or `[CommandAlias]` check placed before an expensive database-backed filter avoids the slow path for non-matching updates.
+- **Keep `CanPass` synchronous and allocation-free.** Filters run on the update-routing hot path. Avoid LINQ queries, string parsing, or lock contention inside `CanPass`.
+- **Minimize DI service resolution in filters.** Resolving services from `HostedTelegramBotInfo.Services` in a filter is useful for database lookups, but it runs on every update that reaches that filter. Cache results if the underlying data changes infrequently.
+
+```csharp
+// Fast: attribute order puts the cheapest check first
+[CommandHandler]          // Importance check: is this a command update?
+[CommandAlias("admin")]  // String equality: does the command match?
+[PremiumUserFilter]      // DB lookup: only reached if the above pass
+public class AdminCommandHandler : CommandHandler { /* … */ }
+```
+
+---
+
+## Avoiding blocking operations in handlers
+
+All handler execution is asynchronous. Using blocking calls inside a handler ties up a thread-pool thread for the duration:
+
+```csharp
+// Bad: blocks a thread
+public override async Task<Result> Execute(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellation)
+{
+    var data = _repository.GetDataSync(); // blocks!
+    await Reply(data);
+    return Ok;
+}
+
+// Good: fully async
+public override async Task<Result> Execute(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellation)
+{
+    var data = await _repository.GetDataAsync(cancellation);
+    await Reply(data, cancellationToken: cancellation);
+    return Ok;
+}
+```
+
+Pass `cancellationToken` to every awaitable call so the framework can cancel in-flight handlers cleanly on shutdown.
+
+---
+
+## When to use ExclusiveAwaitingHandlerRouting
+
+`ExclusiveAwaitingHandlerRouting = true` routes updates captured by `AwaitingProvider` through a separate path, bypassing the main handler pipeline. This prevents an awaited update from accidentally matching a different registered handler while a conversation flow is waiting for user input.
+
+```csharp
+var options = new TelegratorOptions
+{
+    ExclusiveAwaitingHandlerRouting = true
+};
+```
+
+Enable this setting when:
+- Your bot uses `container.AwaitMessage()` or `container.AwaitCallbackQuery()` to pause handler execution.
+- You have catch-all handlers (e.g., an echo handler with no text filter) that would otherwise intercept awaited updates.
+
+Leave it disabled if you do not use the awaiting mechanism; it adds a small routing overhead.
+
+---
+
+## Memory management: handler instances
+
+When using `Telegrator.Hosting`, handlers are resolved from the DI container for each update. Register handlers as **transient** (the default) unless they hold no state, in which case **singleton** registration reduces allocation pressure.
+
+- **Transient (default):** A new instance per update. Safe for stateful handlers. No shared-state bugs.
+- **Singleton:** One instance for the application lifetime. Only appropriate when the handler holds no per-user or per-update state.
+
+For long-running bots, monitor memory usage with a profiler to catch handlers that allocate large buffers or hold references longer than expected. Use `using` blocks for any `IDisposable` resources created inside `Execute`.

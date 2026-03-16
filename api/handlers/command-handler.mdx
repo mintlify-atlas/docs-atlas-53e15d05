@@ -1,0 +1,128 @@
+---
+title: "CommandHandler"
+description: "Abstract base class for handlers that process bot commands (messages starting with '/')."
+---
+
+## Overview
+
+`CommandHandler` extends `MessageHandler` with command parsing. It automatically strips the `/` prefix and the `@BotUsername` suffix from the incoming text, and provides the command arguments as both a raw string and a split array.
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<Message>
+        └── MessageHandler
+              └── CommandHandler
+```
+
+To register a class as a command handler, apply the `[CommandHandler]` attribute together with a command-matching filter such as `[Command("start")]`.
+
+---
+
+## Registration attribute
+
+### `[CommandHandler]`
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+public class CommandHandlerAttribute(int importance = 1)
+    : UpdateHandlerAttribute<CommandHandler>(UpdateType.Message, importance)
+```
+
+The attribute validates that the incoming message starts with a `/` bot command entity at offset 0. If the command contains `@Username`, it is matched against the bot's own username and rejected if it belongs to a different bot.
+
+<ParamField path="importance" type="int">
+  Execution priority within the `Message` handler pool. Defaults to `1` (higher than the default `MessageHandler` importance of `0`, so command handlers run first).
+</ParamField>
+
+#### Collectible properties
+
+Because `CommandHandlerAttribute` has public properties, it is a *collectible* filter. After the attribute passes, its state is available via `CompletedFilters.Get<CommandHandlerAttribute>(0)` inside the handler.
+
+<ResponseField name="ReceivedCommand" type="string">
+  The command text without the leading `/` and without any `@BotUsername` suffix. For `/start@MyBot` this is `"start"`.
+</ResponseField>
+
+---
+
+## Abstract method
+
+```csharp
+public abstract Task<Result> Execute(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellation
+);
+```
+
+Inherited from `MessageHandler` — override this to implement your command logic.
+
+---
+
+## Protected properties
+
+In addition to everything inherited from `MessageHandler`:
+
+<ResponseField name="ReceivedCommand" type="string">
+  The command that was matched, without the `/` prefix. Read from the completed `CommandHandlerAttribute` filter.
+</ResponseField>
+
+<ResponseField name="Arguments" type="string[]">
+  The message text split on spaces, with the command token removed. For `/greet Alice Bob` this returns `["Alice", "Bob"]`. Computed lazily and cached.
+</ResponseField>
+
+<ResponseField name="ArgumentsString" type="string">
+  Everything after the command token as a single string. For `/greet Alice Bob` this returns `" Alice Bob"`. Computed lazily and cached.
+</ResponseField>
+
+---
+
+## Inherited helper methods
+
+`CommandHandler` inherits `Reply()` and `Responce()` from `MessageHandler`. See [MessageHandler — helper methods](/api/handlers/message-handler#protected-helper-methods) for signatures.
+
+---
+
+## BranchingCommandHandler variant
+
+For multi-branch command handling in a single class, inherit from `BranchingCommandHandler`:
+
+```csharp
+public abstract class BranchingCommandHandler : BranchingMessageHandler
+```
+
+It exposes the same `ReceivedCommand`, `Arguments`, and `ArgumentsString` properties, and the same `Reply()` / `Responce()` helpers. See [Branching Handlers](/api/handlers/branching-handlers) for details.
+
+---
+
+## Usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+using Telegrator.Filters.Command; // [Command]
+
+[CommandHandler]
+[Command("greet")]
+public class GreetCommandHandler : CommandHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        // Arguments: /greet Alice   →  ["Alice"]
+        string name = Arguments.ElementAtOrDefault(0) ?? "World";
+
+        await Reply(
+            $"Hello, {name}!",
+            parseMode: ParseMode.Html,
+            cancellationToken: cancellation);
+
+        return Result.Ok();
+    }
+}
+```
+
+<Note>
+  Add a `[Command("...")]` filter attribute to match a specific command text. Without it the handler fires for **every** bot command.
+</Note>

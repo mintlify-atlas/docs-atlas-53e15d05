@@ -1,0 +1,94 @@
+---
+title: "AnyUpdateHandler"
+description: "Abstract base class for handlers that fire for every incoming update regardless of type."
+---
+
+## Overview
+
+`AnyUpdateHandler` accepts all update types. Use it for cross-cutting concerns such as logging, metrics, or audit trails that must run on every update.
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<Update>
+        └── AnyUpdateHandler
+```
+
+Apply `[AnyUpdateHandler]` to register a class.
+
+<Warning>
+  Because `AnyUpdateHandler` fires for **every** update, keep its `Execute` implementation lightweight. Heavy work should live in type-specific handlers.
+</Warning>
+
+---
+
+## Registration attribute
+
+### `[AnyUpdateHandler]`
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+public class AnyUpdateHandlerAttribute(int importance = -1)
+    : UpdateHandlerAttribute<AnyUpdateHandler>(UpdateType.Unknown, importance)
+```
+
+Always passes — `CanPass` unconditionally returns `true`.
+
+<ParamField path="importance" type="int">
+  Execution priority within the all-update handler pool. Defaults to `-1` (runs after most other handlers by default, but you can raise this to run before them).
+</ParamField>
+
+---
+
+## Abstract method
+
+```csharp
+public abstract Task<Result> Execute(
+    IHandlerContainer<Update> container,
+    CancellationToken cancellation
+);
+```
+
+---
+
+## Protected properties
+
+<ResponseField name="Input" type="Update">
+  The raw `Update` object. Inspect `Input.Type` to determine the actual update kind, then access the corresponding property (e.g., `Input.Message`, `Input.CallbackQuery`).
+</ResponseField>
+
+<ResponseField name="Container" type="IHandlerContainer&lt;Update&gt;">
+  Full handler context.
+</ResponseField>
+
+<ResponseField name="Client" type="ITelegramBotClient">
+  The Telegram bot client.
+</ResponseField>
+
+<ResponseField name="HandlingUpdate" type="Update">
+  Same as `Input` for this handler type, since the update object itself is `TUpdate`.
+</ResponseField>
+
+---
+
+## Usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+
+[AnyUpdateHandler(importance: 100)] // run before regular handlers
+public class AuditLogger : AnyUpdateHandler
+{
+    public override Task<Result> Execute(
+        IHandlerContainer<Update> container,
+        CancellationToken cancellation)
+    {
+        Console.WriteLine(
+            $"[{DateTime.UtcNow:O}] Update {Input.Id} | Type: {Input.Type}");
+
+        return Task.FromResult(Result.Ok());
+    }
+}
+```

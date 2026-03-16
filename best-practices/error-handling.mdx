@@ -1,0 +1,217 @@
+---
+title: "Error handling"
+description: "Global exception handlers, per-handler error handling, pre-processors for input validation, and logging integration."
+---
+
+Errors in a Telegram bot fall into two categories: infrastructure errors (network failures, Telegram API errors) and application errors (handler bugs, invalid user input). Telegrator gives you control over both.
+
+---
+
+## Global exception handler
+
+Set a global exception handler on the `UpdateRouter` to catch all unhandled exceptions from every handler. The router continues processing other handlers even when one fails.
+
+```csharp
+// Inline handler
+bot.UpdateRouter.ExceptionHandler = new DefaultRouterExceptionHandler(
+    (client, exception, source, cancellationToken) =>
+    {
+        Console.WriteLine($"An error occurred: {exception.Message}");
+        return Task.CompletedTask;
+    });
+```
+
+For production use, implement `IRouterExceptionHandler` to get typed dependency injection:
+
+```csharp
+public class CustomExceptionHandler : IRouterExceptionHandler
+{
+    private readonly ILogger<CustomExceptionHandler> _logger;
+
+    public CustomExceptionHandler(ILogger<CustomExceptionHandler> logger)
+    {
+        _logger = logger;
+    }
+
+    public Task HandleException(
+        ITelegramBotClient client,
+        Exception exception,
+        HandleErrorSource source,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogError(exception, "Error in {Source}", source);
+        return Task.CompletedTask;
+    }
+}
+
+// Registration
+bot.UpdateRouter.ExceptionHandler = new CustomExceptionHandler(logger);
+```
+
+---
+
+## Per-handler error handling
+
+Wrap risky operations inside `Execute` with a try/catch. Return `Result.Fault()` to signal that the handler did not complete successfully:
+
+```csharp
+[MessageHandler]
+public class SafeHandler : MessageHandler
+{
+    private readonly IExternalService _service;
+
+    public SafeHandler(IExternalService service) => _service = service;
+
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            var result = await _service.FetchAsync(cancellation);
+            await Reply(result, cancellationToken: cancellation);
+            return Ok;
+        }
+        catch (HttpRequestException ex)
+        {
+            // Log and inform the user
+            TelegratorLogging.LogError("External service unavailable", ex);
+            await Reply("Sorry, the service is temporarily unavailable.", cancellationToken: cancellation);
+            return Result.Fault();
+        }
+    }
+}
+```
+
+---
+
+## Result.Fault() vs exceptions
+
+| | `Result.Fault()` | Throwing an exception |
+|---|---|---|
+| **Meaning** | Handler completed but signalled a non-fatal failure. | Unexpected error; caught by global exception handler. |
+| **Router behavior** | Router records the fault and continues to the next handler. | Router invokes `ExceptionHandler`, then continues. |
+| **Use when** | Input validation failed, a non-critical step was skipped, or you already replied to the user. | An unexpected condition that should be centrally logged. |
+
+Return `Result.Fault()` from within `Execute` when you have already handled the error user-facing. Let exceptions propagate when you want the global handler to log or alert on the condition.
+
+---
+
+## IPreProcessor for pre-validation
+
+Use `IPreProcessor.BeforeExecution` to validate input _before_ the handler's `Execute` method runs. Return `Result.Fault()` to stop execution entirely:
+
+```csharp
+public class MessageValidationProcessor : IPreProcessor
+{
+    public async Task<Result> BeforeExecution(IHandlerContainer container)
+    {
+        var message = container.HandlingUpdate.Message;
+
+        if (message?.Text == null)
+            return Result.Fault(); // Stop: no text
+
+        if (message.Text.Length > 1000)
+            return Result.Fault(); // Stop: message too long
+
+        return Ok;
+    }
+}
+
+[MessageHandler]
+[BeforeExecution<MessageValidationProcessor>]
+public class ValidatedHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Valid message received!", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+Pre-processors are a clean way to separate input validation from handler business logic. They run before `Execute`, so if validation fails the handler body never executes.
+
+---
+
+## Logging integration
+
+### Core logging (TelegratorLogging)
+
+Telegrator ships a zero-dependency centralized logging system. Register at least one adapter at startup:
+
+```csharp
+using Telegrator.Logging;
+
+// Development: write to console
+TelegratorLogging.AddAdapter(new ConsoleLogger(LogLevel.Debug, includeTimestamp: true));
+TelegratorLogging.MinimalLevel = LogLevel.Debug;
+
+// Use anywhere in handlers, filters, or aspects
+TelegratorLogging.LogInformation("Handler executed");
+TelegratorLogging.LogError("Something went wrong", exception);
+TelegratorLogging.LogWarning("User exceeded rate limit");
+```
+
+Available log levels: `Trace`, `Debug`, `Information`, `Warning`, `Error`.
+
+### Microsoft.Extensions.Logging (hosted applications)
+
+When using `Telegrator.Hosting`, inject `ILogger<T>` into handlers through the constructor. This integrates with whatever logging provider you configure (console, Application Insights, Serilog, etc.):
+
+```csharp
+[MessageHandler]
+public class MyHandler : MessageHandler
+{
+    private readonly ILogger<MyHandler> _logger;
+
+    public MyHandler(ILogger<MyHandler> logger) => _logger = logger;
+
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        _logger.LogInformation(
+            "Processing message from user {UserId}",
+            container.Input.From?.Id);
+        return Ok;
+    }
+}
+```
+
+---
+
+## Recovery patterns
+
+**Retry with a pre-processor:**
+Use a pre-processor to enforce a cooldown and prevent a failing user flow from hammering a downstream service.
+
+**State reset on error:**
+If a multi-step wizard fails in the middle, reset the user's state so they can start over cleanly:
+
+```csharp
+public override async Task<Result> Execute(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellation)
+{
+    try
+    {
+        // ... step logic
+        return Ok;
+    }
+    catch (Exception ex)
+    {
+        TelegratorLogging.LogError("Wizard step failed", ex);
+        StateStorage.GetStateMachine<WizardState>().BySenderId().Reset();
+        await Reply(
+            "Something went wrong. Please type /start to begin again.",
+            cancellationToken: cancellation);
+        return Result.Fault();
+    }
+}
+```
+
+**Dead-letter logging:**
+In the global exception handler, log the full update ID and user ID alongside the exception so you can correlate errors with specific user sessions in your log aggregator.

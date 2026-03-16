@@ -1,0 +1,218 @@
+---
+title: "Custom filters"
+description: "Create reusable filter attributes by inheriting from FilterAnnotation<T>."
+---
+
+The built-in filter attributes cover the most common routing needs, but you will often need logic specific to your application — checking admin lists, querying a database, or enforcing rate limits. Custom filters let you encapsulate that logic in a reusable attribute.
+
+## Inheriting from FilterAnnotation
+
+Create a class that inherits from `FilterAnnotation<T>` and override `CanPass`:
+
+```csharp
+using Telegram.Bot.Types;
+using Telegrator.Attributes;
+
+public class AdminOnlyAttribute : FilterAnnotation<Message>
+{
+    private readonly List<long> _adminIds = [];
+
+    public void AddAdmin(long id) => _adminIds.Add(id);
+    public void RemoveAdmin(long id) => _adminIds.Remove(id);
+
+    public override bool CanPass(FilterExecutionContext<Message> context)
+        => _adminIds.Contains(context.Input.From?.Id);
+}
+```
+
+Apply it like any built-in filter:
+
+```csharp
+[MessageHandler]
+[AdminOnly]
+public class AdminHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Hello, admin!");
+        return Ok;
+    }
+}
+
+// At startup, register the admin IDs
+AdminOnlyAttribute.AddAdmin(123456789);
+bot.StartReceiving();
+```
+
+## FilterExecutionContext
+
+`CanPass` receives a `FilterExecutionContext<T>` with two key properties:
+
+| Property | Type | Description |
+|---|---|---|
+| `Input` | `T` | The typed input (e.g. `Message`, `CallbackQuery`) extracted from the update |
+| `BotInfo` | `ITelegramBotInfo` | Information about the running bot instance, including its `User` object |
+
+For filters that need access to application services, cast `BotInfo` to `HostedTelegramBotInfo` (see below).
+
+## DI-integrated filters with HostedTelegramBotInfo
+
+When running with `Telegrator.Hosting`, `context.BotInfo` is an instance of `HostedTelegramBotInfo`, which exposes the DI `IServiceProvider`. This lets you query a database, read configuration, or call any registered service from inside a filter:
+
+```csharp
+public class DatabaseUserFilterAttribute : FilterAnnotation<Message>
+{
+    public override bool CanPass(FilterExecutionContext<Message> context)
+    {
+        if (context.BotInfo is not HostedTelegramBotInfo botInfo)
+            return false;
+
+        using var scope = botInfo.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<UsersDbContext>();
+
+        var telegramId = context.Input.From?.Id;
+        if (telegramId == null)
+            return false;
+
+        var user = dbContext.Users.FirstOrDefault(u => u.TelegramId == telegramId);
+        return user?.IsActive == true;
+    }
+}
+
+[MessageHandler]
+[DatabaseUserFilter]
+public class ActiveUserHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Hello, active user!");
+        return Ok;
+    }
+}
+```
+
+<Warning>
+Always create a new DI scope with `botInfo.Services.CreateScope()` rather than resolving scoped services directly from `botInfo.Services`. Resolving scoped services from the root container causes a DI scope validation error.
+</Warning>
+
+## Configuration-driven filter
+
+Read allowed user IDs from `appsettings.json` without hardcoding them:
+
+```csharp
+public class ConfigurableFilterAttribute : FilterAnnotation<Message>
+{
+    private readonly string _configKey;
+
+    public ConfigurableFilterAttribute(string configKey)
+    {
+        _configKey = configKey;
+    }
+
+    public override bool CanPass(FilterExecutionContext<Message> context)
+    {
+        if (context.BotInfo is not HostedTelegramBotInfo botInfo)
+            return false;
+
+        var configuration = botInfo.Services.GetRequiredService<IConfiguration>();
+        var allowedUsers = configuration.GetSection(_configKey).Get<List<long>>() ?? [];
+
+        return allowedUsers.Contains(context.Input.From?.Id ?? 0);
+    }
+}
+
+// Usage
+[MessageHandler]
+[ConfigurableFilter("AllowedUsers")]
+public class RestrictedHandler : MessageHandler
+{
+    // ...
+}
+```
+
+```json appsettings.json
+{
+  "AllowedUsers": [123456789, 987654321]
+}
+```
+
+## Rate-limiting filter using IDistributedCache
+
+```csharp
+public class RateLimitFilterAttribute : FilterAnnotation<Message>
+{
+    public override bool CanPass(FilterExecutionContext<Message> context)
+    {
+        if (context.BotInfo is not HostedTelegramBotInfo botInfo)
+            return false;
+
+        var cache = botInfo.Services.GetRequiredService<IDistributedCache>();
+        var userId = context.Input.From?.Id.ToString();
+
+        if (string.IsNullOrEmpty(userId))
+            return false;
+
+        var cacheKey = $"rate_limit:{userId}";
+        var currentCount = cache.GetString(cacheKey);
+
+        if (int.TryParse(currentCount, out int count) && count >= 10)
+            return false;
+
+        cache.SetString(
+            cacheKey,
+            (count + 1).ToString(),
+            new DistributedCacheEntryOptions
+            {
+                SlidingExpiration = TimeSpan.FromMinutes(1)
+            });
+
+        return true;
+    }
+}
+
+[MessageHandler]
+[RateLimitFilter]
+public class RateLimitedHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Message processed!");
+        return Ok;
+    }
+}
+```
+
+## FilterModifier integration
+
+Custom filter attributes support `FilterModifier` the same way built-in filters do. Add a `Modifiers` property to your attribute:
+
+```csharp
+public class AdminOnlyAttribute : FilterAnnotation<Message>
+{
+    public FilterModifier Modifiers { get; set; } = FilterModifier.None;
+
+    // ...
+}
+
+// Invert the filter — blocks admins, allows everyone else
+[MessageHandler]
+[AdminOnly(Modifiers = FilterModifier.Not)]
+public class NonAdminHandler : MessageHandler { /* ... */ }
+```
+
+## Best practices
+
+<AccordionGroup>
+  <Accordion title="Keep stateless filters as fields">
+    Filters that do not depend on DI (like `AdminOnlyAttribute`) can store their state in static or instance fields, as long as access is thread-safe. Filters are shared across all handler invocations.
+  </Accordion>
+  <Accordion title="Keep stateful filters scoped">
+    Filters that open database connections or create service scopes should create and dispose those resources within `CanPass`. Never hold open connections or scopes as instance state.
+  </Accordion>
+  <Accordion title="Return false, do not throw">
+    A filter that throws an exception stops the handler pipeline with an error. Return `false` to indicate the filter did not match — this is the expected way to deny a request.
+  </Accordion>
+  <Accordion title="DI filters require Telegrator.Hosting">
+    Casting `context.BotInfo` to `HostedTelegramBotInfo` only works when using the `Telegrator.Hosting` or `Telegrator.Hosting.Web` packages. In a plain `TelegratorClient` setup, `BotInfo` will not be a `HostedTelegramBotInfo` and the cast will return `null`.
+  </Accordion>
+</AccordionGroup>

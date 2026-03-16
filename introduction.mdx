@@ -1,0 +1,126 @@
+---
+title: "Introduction"
+description: "Telegrator is a modern C# framework for building Telegram bots using aspect-oriented programming and the mediator pattern."
+---
+
+Telegrator is a C# framework for building Telegram bots. Instead of writing monolithic switch/case blocks or tangled state machines, you write independent handler classes decorated with filter attributes. The framework routes each incoming update to the right handler automatically.
+
+It draws from two design ideas:
+
+- **Aspect-Oriented Programming (AOP)** — handlers and filters are composable aspects of your bot, each responsible for one thing.
+- **Mediator pattern** — all Telegram updates flow through a central `UpdateRouter` that decides which handlers run and in what order.
+
+## Architecture
+
+### Handlers as aspects
+
+Each handler is a standalone class that inherits from a base type (`MessageHandler`, `CommandHandler`, `CallbackQueryHandler`, etc.) and overrides a single `Execute` method. You attach filter attributes to the class to declare when it should run. The framework discovers and invokes handlers automatically — you never write a dispatch loop.
+
+```csharp
+[MessageHandler]
+[ChatType(ChatType.Private)]
+[TextContains("hello", StringComparison.InvariantCultureIgnoreCase)]
+public class HelloHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Hello! Nice to meet you!");
+        return Ok;
+    }
+}
+```
+
+### Mediator dispatching
+
+The `UpdateRouter` is the central dispatcher. When an update arrives from Telegram, the router:
+
+1. Evaluates every registered handler's filters against the update.
+2. Selects the handlers whose filters all pass.
+3. Sorts them by `Importance` (handler type priority) and then by user-defined `Priority`.
+4. Executes them — optionally in parallel, subject to the concurrency limit.
+
+You never interact with the router directly. Configure it once via `TelegratorOptions` and let it run.
+
+### Declarative filters
+
+Filters are plain C# attributes. Stack as many as you need on a handler class:
+
+```csharp
+[CommandHandler]
+[CommandAlias("start", "hello")]
+[ChatType(ChatType.Private)]
+public class StartHandler : CommandHandler { ... }
+```
+
+Multiple filters combine with AND logic by default. Use `FilterModifier.OrNext` to switch to OR, or `FilterModifier.Not` to invert a filter.
+
+### State management
+
+Telegrator has built-in state machines for multi-step conversations. Define a state enum, tag handlers with `[State<T>(...)]`, and advance or reset state inside `Execute`:
+
+```csharp
+[CommandHandler, CommandAlias("register"), State<UserState>(UserState.Start)]
+public class StartRegistrationHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        StateStorage.GetStateMachine<UserState>().BySenderId().Advance();
+        await Reply("Please enter your name:");
+        return Ok;
+    }
+}
+```
+
+No external storage is required for the default in-memory state keeper. A Redis-backed keeper is available via `Telegrator.RedisStateStorage`.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Aspect-oriented handlers" icon="layer-group">
+    Each handler is a focused, independent class. Add a handler without touching any existing code.
+  </Card>
+  <Card title="Mediator-based dispatching" icon="arrows-split-up-and-left">
+    The `UpdateRouter` selects, prioritizes, and executes handlers. No manual routing code required.
+  </Card>
+  <Card title="Declarative filter attributes" icon="filter">
+    Compose filters for text content, senders, chat types, commands, regex patterns, and state — with AND/OR/NOT combinators.
+  </Card>
+  <Card title="Built-in state management" icon="database">
+    Enum, numeric, and string state machines for multi-step conversations. No manual state tracking.
+  </Card>
+  <Card title="Awaiting mechanism" icon="clock">
+    Pause a handler mid-execution with `AwaitMessage()` or `AwaitCallbackQuery()` and resume when the user responds.
+  </Card>
+  <Card title="AOP processors" icon="gears">
+    Attach `IPreProcessor` and `IPostProcessor` implementations to handlers via attributes for logging, validation, and authorization.
+  </Card>
+  <Card title="Branching handlers" icon="code-branch">
+    A single class with multiple annotated methods — each is a separate handler entry point with its own filters.
+  </Card>
+  <Card title="Flexible hosting" icon="server">
+    Long-polling console app, .NET hosted background service, or ASP.NET Core webhook — all use the same handler code.
+  </Card>
+  <Card title="Concurrency control" icon="sliders">
+    Set `MaximumParallelWorkingHandlers` to cap how many handlers run simultaneously. Fine-grained per-handler control is also available.
+  </Card>
+  <Card title="Method-based handlers" icon="function">
+    Register plain static methods as handlers using `AddMethod<T>()` — useful for simple handlers and quick prototyping.
+  </Card>
+</CardGroup>
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get a working bot running in under 5 minutes.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    All packages, install methods, and prerequisites.
+  </Card>
+  <Card title="Core concepts" icon="book" href="/concepts/handler-system">
+    Deep dives into the handler system, filters, state, routing, and aspects.
+  </Card>
+  <Card title="API reference" icon="terminal" href="/api/telegrator-client">
+    Full reference for `TelegratorClient`, `TelegratorOptions`, all handler types, and every attribute.
+  </Card>
+</CardGroup>

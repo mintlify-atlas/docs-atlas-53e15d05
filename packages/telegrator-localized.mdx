@@ -1,0 +1,163 @@
+---
+title: "Telegrator.Localized"
+description: "Send localized responses from Telegrator handlers using Microsoft.Extensions.Localization."
+---
+
+`Telegrator.Localized` adds first-class localization support to Telegrator message handlers. It integrates with `Microsoft.Extensions.Localization` (`IStringLocalizer`) and provides a convenience extension method for sending localized replies without manually resolving strings in each handler.
+
+## Installation
+
+```shell
+dotnet add package Telegrator.Localized
+```
+
+---
+
+## Interfaces
+
+### ILocalizedHandler\<T\>
+
+The base localization interface. Any handler that needs to send localized strings implements this interface and exposes an `IStringLocalizer`:
+
+```csharp
+public interface ILocalizedHandler<T> : IAbstractUpdateHandler<Message> where T : class
+{
+    public IStringLocalizer LocalizationProvider { get; }
+}
+```
+
+### ILocalizedMessageHandler
+
+A convenience specialization of `ILocalizedHandler<T>` for `Message` update handlers:
+
+```csharp
+public interface ILocalizedMessageHandler : ILocalizedHandler<Message>
+{
+}
+```
+
+Implement `ILocalizedMessageHandler` on any `MessageHandler` subclass to mark it as localization-aware and unlock the extension method below.
+
+---
+
+## LocalizedMessageHandlerExtensions
+
+The `ResponseLocalized` extension method looks up a localized string by key, applies optional format arguments, then sends the result as a message response:
+
+```csharp
+public static class LocalizedMessageHandlerExtensions
+{
+    public static async Task<Message> ResponseLocalized(
+        this ILocalizedHandler<Message> localizedHandler,
+        string localizedReplyIdentifier,
+        params IEnumerable<string> formatArgs)
+    {
+        LocalizedString localizedString =
+            localizedHandler.LocalizationProvider[localizedReplyIdentifier, formatArgs];
+
+        return await localizedHandler.Container.Responce(localizedString.Value);
+    }
+}
+```
+
+| Parameter | Description |
+|---|---|
+| `localizedReplyIdentifier` | The resource key to look up in the `IStringLocalizer`. |
+| `formatArgs` | Optional format arguments inserted into the localized string. |
+
+---
+
+## Usage pattern
+
+<Steps>
+  <Step title="Set up localization in Program.cs">
+    Register `Microsoft.Extensions.Localization` as you normally would for an ASP.NET Core or hosted application:
+
+    ```csharp
+    builder.Services.AddLocalization(options =>
+        options.ResourcesPath = "Resources");
+    ```
+  </Step>
+
+  <Step title="Create resource files">
+    Add `.resx` files under your `Resources/` folder, one per language. For example:
+
+    - `Resources/Handlers.GreetingHandler.en.resx` — key `Greeting`, value `Hello, {0}!`
+    - `Resources/Handlers.GreetingHandler.fr.resx` — key `Greeting`, value `Bonjour, {0}!`
+  </Step>
+
+  <Step title="Implement ILocalizedMessageHandler">
+    Inject `IStringLocalizer<GreetingHandler>` through the constructor and expose it via the interface property:
+
+    ```csharp
+    using Microsoft.Extensions.Localization;
+    using Telegrator.Annotations;
+    using Telegrator.Handlers;
+    using Telegrator.Localized;
+
+    [MessageHandler]
+    [ChatType(ChatType.Private)]
+    public class GreetingHandler : MessageHandler, ILocalizedMessageHandler
+    {
+        private readonly IStringLocalizer<GreetingHandler> _localizer;
+
+        public GreetingHandler(IStringLocalizer<GreetingHandler> localizer)
+        {
+            _localizer = localizer;
+        }
+
+        // ILocalizedHandler<Message> contract
+        public IStringLocalizer LocalizationProvider => _localizer;
+
+        public override async Task<Result> Execute(
+            IHandlerContainer<Message> container,
+            CancellationToken cancellation)
+        {
+            var userName = container.Input.From?.FirstName ?? "there";
+
+            // Looks up "Greeting" key and passes userName as format arg
+            await this.ResponseLocalized("Greeting", userName);
+            return Ok;
+        }
+    }
+    ```
+  </Step>
+</Steps>
+
+<Note>
+`ResponseLocalized` calls `Container.Responce()` (not `Reply()`), so the message is sent to the chat without a reply reference to the original message.
+</Note>
+
+---
+
+## Determining the user's locale
+
+`Telegrator.Localized` does not automatically detect the user's language. You are responsible for selecting and setting the active culture before calling `ResponseLocalized`. A common approach is to set `CultureInfo.CurrentUICulture` in a pre-processor based on the user's stored language preference:
+
+```csharp
+using System.Globalization;
+using Telegrator.Aspects;
+
+public class LocaleCultureProcessor : IPreProcessor
+{
+    private readonly IUserRepository _users;
+
+    public LocaleCultureProcessor(IUserRepository users)
+    {
+        _users = users;
+    }
+
+    public async Task<Result> BeforeExecution(IHandlerContainer container)
+    {
+        var userId = container.HandlingUpdate.Message?.From?.Id;
+        if (userId == null)
+            return Ok;
+
+        var languageCode = await _users.GetLanguageCodeAsync(userId.Value);
+        CultureInfo.CurrentUICulture = new CultureInfo(languageCode ?? "en");
+        return Ok;
+    }
+}
+```
+
+Apply it to localized handlers with `[BeforeExecution<LocaleCultureProcessor>]`.

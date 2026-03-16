@@ -1,0 +1,210 @@
+---
+title: 'TelegramBotWebHost'
+description: 'The webhook-based host for a Telegrator bot. Integrates with ASP.NET Core to receive Telegram updates over HTTPS webhooks.'
+---
+
+## Class declaration
+
+```csharp
+public class TelegramBotWebHost : IHost, IApplicationBuilder, IEndpointRouteBuilder, IAsyncDisposable
+```
+
+`TelegramBotWebHost` is in the `Telegrator.Hosting.Web` namespace. It proxies a `WebApplication` and wires up the Telegrator update router alongside a registered webhook endpoint.
+
+## Static factory methods
+
+### CreateBuilder(WebApplicationOptions)
+
+```csharp
+public static TelegramBotWebHostBuilder CreateBuilder(WebApplicationOptions settings)
+```
+
+Creates a `TelegramBotWebHostBuilder` with default services and webhook update receiving. This is the standard entry point for webhook bots.
+
+<ParamField path="settings" type="WebApplicationOptions" required>
+  ASP.NET Core web application options such as environment name, content root, and command-line arguments.
+</ParamField>
+
+<ResponseField name="returns" type="TelegramBotWebHostBuilder">
+  A builder pre-configured with default services and a webhook receiver.
+</ResponseField>
+
+### CreateSlimBuilder(WebApplicationOptions)
+
+```csharp
+public static TelegramBotWebHostBuilder CreateSlimBuilder(WebApplicationOptions settings)
+```
+
+Creates a slim `TelegramBotWebHostBuilder` with a reduced set of default services. Suitable for minimal API scenarios where startup time and binary size matter.
+
+<ParamField path="settings" type="WebApplicationOptions" required>
+  ASP.NET Core web application options.
+</ParamField>
+
+<ResponseField name="returns" type="TelegramBotWebHostBuilder">
+  A slim builder with default webhook support.
+</ResponseField>
+
+### CreateEmptyBuilder(WebApplicationOptions)
+
+```csharp
+public static TelegramBotWebHostBuilder CreateEmptyBuilder(WebApplicationOptions settings)
+```
+
+Creates an empty `TelegramBotWebHostBuilder` with no pre-registered services. Use this when you need full control over every registered service.
+
+<ParamField path="settings" type="WebApplicationOptions" required>
+  ASP.NET Core web application options.
+</ParamField>
+
+<ResponseField name="returns" type="TelegramBotWebHostBuilder">
+  A builder with no default services or receivers.
+</ResponseField>
+
+## Properties
+
+<ResponseField name="Services" type="IServiceProvider">
+  The application's dependency injection container.
+</ResponseField>
+
+<ResponseField name="UpdateRouter" type="IUpdateRouter">
+  The update router that dispatches incoming Telegram updates to registered handlers.
+</ResponseField>
+
+<ResponseField name="Logger" type="ILogger<TelegramBotWebHost>">
+  The logger for this host instance.
+</ResponseField>
+
+<ResponseField name="Lifetime" type="IHostApplicationLifetime">
+  Application lifetime events (started, stopping, stopped).
+</ResponseField>
+
+## Lifecycle methods
+
+### StartAsync
+
+```csharp
+public async Task StartAsync(CancellationToken cancellationToken = default)
+```
+
+Starts the web host, registers the webhook with Telegram, and begins listening for incoming HTTP requests.
+
+### StopAsync
+
+```csharp
+public async Task StopAsync(CancellationToken cancellationToken = default)
+```
+
+Stops the web host gracefully and unregisters the webhook.
+
+## TelegramBotWebHostBuilder
+
+`CreateBuilder()` returns a `TelegramBotWebHostBuilder`, which implements `ITelegramBotHostBuilder` and exposes the following members:
+
+<ResponseField name="Handlers" type="IHandlersCollection">
+  Register handler types here before calling `Build()`.
+</ResponseField>
+
+<ResponseField name="Services" type="IServiceCollection">
+  Standard .NET DI container.
+</ResponseField>
+
+<ResponseField name="Configuration" type="IConfigurationManager">
+  Application configuration manager.
+</ResponseField>
+
+<ResponseField name="Logging" type="ILoggingBuilder">
+  Logging configuration.
+</ResponseField>
+
+### Build()
+
+```csharp
+public TelegramBotWebHost Build()
+```
+
+Builds and returns a `TelegramBotWebHost`. Call this after all handlers and services are registered.
+
+## WebhookerOptions
+
+Configure webhook behaviour by registering `WebhookerOptions` through the DI container before calling `Build()`:
+
+```csharp
+builder.Services.Configure<WebhookerOptions>(options =>
+{
+    options.WebhookUri = "https://mybot.example.com/webhook";
+    options.SecretToken = "my-secret-token";
+    options.MaxConnections = 40;
+    options.DropPendingUpdates = false;
+});
+```
+
+<ResponseField name="WebhookUri" type="string">
+  The HTTPS URL to which Telegram sends updates. Set this to your publicly accessible endpoint. Pass an empty string to remove the webhook integration.
+</ResponseField>
+
+<ResponseField name="SecretToken" type="string?">
+  Optional secret token sent by Telegram in the `X-Telegram-Bot-Api-Secret-Token` header with every request. Allowed characters: `A-Z`, `a-z`, `0-9`, `_`, `-`. Length: 1–256 characters.
+</ResponseField>
+
+<ResponseField name="MaxConnections" type="int" default="40">
+  Maximum number of simultaneous HTTPS connections Telegram may open to the webhook endpoint. Range: 1–100. Lower values reduce server load; higher values increase throughput.
+</ResponseField>
+
+<ResponseField name="DropPendingUpdates" type="bool" default="false">
+  When `true`, all pending updates accumulated while the webhook was inactive are discarded on startup.
+</ResponseField>
+
+## Complete webhook example
+
+```csharp
+using Telegrator.Hosting.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+
+var options = new WebApplicationOptions
+{
+    Args = args,
+    EnvironmentName = "Production"
+};
+
+// 1. Create the builder
+var builder = TelegramBotWebHost.CreateBuilder(options);
+
+// 2. Configure the webhook
+builder.Services.Configure<WebhookerOptions>(webhookOpts =>
+{
+    webhookOpts.WebhookUri = builder.Configuration["Telegram:WebhookUrl"]!;
+    webhookOpts.SecretToken = builder.Configuration["Telegram:SecretToken"];
+    webhookOpts.MaxConnections = 100;
+    webhookOpts.DropPendingUpdates = true;
+});
+
+// 3. Register services
+builder.Services.AddSingleton<IMyService, MyService>();
+
+// 4. Register handlers
+builder.Handlers.AddHandler<WelcomeHandler>();
+builder.Handlers.AddHandler<CallbackHandler>();
+
+// 5. Build and run
+using var host = builder.Build();
+await host.StartAsync();
+
+Console.CancelKeyPress += async (_, e) =>
+{
+    e.Cancel = true;
+    await host.StopAsync();
+};
+
+await Task.Delay(Timeout.Infinite);
+```
+
+<Tip>
+  Your server must be reachable over HTTPS with a valid TLS certificate. Telegram does not deliver updates to plain HTTP endpoints.
+</Tip>
+
+## See also
+
+- [TelegramBotHost](/api/hosting/telegram-bot-host) — long-polling hosting
+- [HostedTelegramBotInfo](/api/hosting/hosted-bot-info) — access DI services inside handlers

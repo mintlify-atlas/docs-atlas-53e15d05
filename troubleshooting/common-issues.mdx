@@ -1,0 +1,192 @@
+---
+title: "Common issues"
+description: "Solutions to the most frequently encountered problems when building bots with Telegrator."
+---
+
+<AccordionGroup>
+  <Accordion title="Handler not receiving updates">
+    **Symptoms:** Your handler class exists and compiles, but `Execute` is never called.
+
+    **Checklist:**
+
+    1. **Missing handler type attribute.** Every handler class must be decorated with a handler type attribute such as `[MessageHandler]`, `[CommandHandler]`, or `[CallbackQueryHandler]`. Without it, the framework does not recognize the class as a handler.
+
+       ```csharp
+       // Wrong: no [MessageHandler] attribute
+       public class HelloHandler : MessageHandler { /* … */ }
+
+       // Correct
+       [MessageHandler]
+       [TextContains("hello")]
+       public class HelloHandler : MessageHandler { /* … */ }
+       ```
+
+    2. **Handler not registered.** The handler must be registered before `StartReceiving()` or `Run()` is called.
+
+       ```csharp
+       // Register individually
+       bot.Handlers.AddHandler<HelloHandler>();
+
+       // Or discover all handlers automatically
+       builder.Handlers.CollectHandlersAssemblyWide();
+       ```
+
+    3. **Filter mismatch.** All filter attributes on a handler are evaluated with AND logic. If any filter does not pass, the handler is skipped. Enable debug logging to see which filters are evaluated:
+
+       ```csharp
+       TelegratorLogging.AddAdapter(new ConsoleLogger(LogLevel.Debug, includeTimestamp: true));
+       ```
+
+    4. **Wrong base class.** A `MessageHandler` subclass does not receive `CallbackQuery` updates. Verify your class inherits from the correct base for the update type you expect.
+  </Accordion>
+
+  <Accordion title="Command handler not triggering">
+    **Symptoms:** Sending `/start` (or another command) in the chat produces no response.
+
+    **Checklist:**
+
+    1. **Missing `[CommandAlias]`.** A `[CommandHandler]` attribute alone does not specify which command to handle. You must also add `[CommandAlias("start")]`:
+
+       ```csharp
+       // Wrong: matches no command
+       [CommandHandler]
+       public class StartHandler : CommandHandler { /* … */ }
+
+       // Correct
+       [CommandHandler]
+       [CommandAlias("start")]
+       public class StartHandler : CommandHandler { /* … */ }
+       ```
+
+    2. **Message does not start with `/`.** A message is treated as a command only if it begins with `/` and has a non-empty name. Use `[MessageHandler]` (not `[CommandHandler]`) for messages that happen to contain a slash but are not bot commands.
+
+    3. **Using `[MessageHandler]` instead of `[CommandHandler]` for commands.** Telegrator routes command updates (messages starting with `/`) through the command pipeline. A `[MessageHandler]` with `[TextStartsWith("/")]` will match but does not have access to command argument parsing.
+
+    4. **`ExceptIntersectingCommandAliases` conflict.** If two handlers share the same `[CommandAlias]` and `ExceptIntersectingCommandAliases` is `true` (the default), only one handler will execute. Check for duplicate aliases.
+  </Accordion>
+
+  <Accordion title="State not persisting across bot restarts">
+    **Symptoms:** Users lose their state (conversation flow resets) every time the bot process restarts.
+
+    **Explanation:** By default, Telegrator stores state in memory. Memory is cleared when the process exits.
+
+    **Solution:** Replace the in-memory `IStateStorage` with `Telegrator.RedisStateStorage`:
+
+    ```shell
+    dotnet add package Telegrator.RedisStateStorage
+    ```
+
+    ```csharp
+    using Telegrator.States;
+    using StackExchange.Redis;
+
+    builder.Services.AddSingleton<IStateStorage>(services =>
+        new RedisStateStorage(
+            ConnectionMultiplexer.Connect("localhost:6379")));
+    ```
+
+    With `RedisStateStorage`, state is persisted to Redis and survives restarts. See the [Telegrator.RedisStateStorage](/packages/telegrator-redis-state) page for full setup instructions.
+  </Accordion>
+
+  <Accordion title="Bot token issues">
+    **Symptoms:** The bot starts but immediately throws an `ApiRequestException` with a 401 Unauthorized error, or the token is not recognized.
+
+    **Checklist:**
+
+    1. **Token copied incorrectly.** Bot tokens are in the format `123456789:ABCDefghIJKLmnoPQRSTuvWXyz`. Verify there are no extra spaces or line breaks.
+
+    2. **Token not configured.** When using `Telegrator.Hosting`, the token must be present in the `TelegratorOptions` section of `appsettings.json` (or via an environment variable):
+
+       ```json
+       {
+         "TelegratorOptions": {
+           "Token": "YOUR_BOT_TOKEN"
+         }
+       }
+       ```
+
+    3. **Token revoked.** If the token was reset via [@BotFather](https://t.me/BotFather), the old token is no longer valid. Use the new token.
+
+    4. **Test environment mismatch.** If `UseTestEnvironment: true` is set in `TelegratorOptions`, the bot must use a test bot token obtained from the Telegram test servers.
+  </Accordion>
+
+  <Accordion title="Webhook not working">
+    **Symptoms:** Telegram is not delivering updates to your webhook endpoint, or the bot receives no updates after deploying with `Telegrator.Hosting.Web`.
+
+    **Checklist:**
+
+    1. **No HTTPS.** Telegram requires a valid HTTPS URL. Self-signed certificates are not accepted on standard ports (443). Use a certificate from a trusted CA, or a reverse proxy (nginx, Caddy) with Let's Encrypt.
+
+    2. **Wrong port.** Telegram only sends webhook requests to ports 443, 80, 88, and 8443. Your server must listen on one of these ports.
+
+    3. **`WebhookUri` not set.** The `WebhookerOptions.WebhookUri` must be the full public HTTPS URL:
+
+       ```json
+       {
+         "WebhookerOptions": {
+           "WebhookUri": "https://your-domain.com/bot",
+           "SecretToken": "optional-secret"
+         }
+       }
+       ```
+
+    4. **Firewall blocking inbound traffic.** Ensure your server allows inbound HTTPS connections from Telegram's IP ranges.
+
+    5. **Switching back to long-polling while webhook is active.** If you previously set a webhook, call Telegram's `deleteWebhook` before starting a long-polling bot, or set `DropPendingUpdates: true` in `WebhookerOptions`.
+  </Accordion>
+
+  <Accordion title="Multiple handlers executing when only one was expected">
+    **Symptoms:** Sending a message triggers two or more handlers, but you expected only one to run.
+
+    **Explanation:** By design, Telegrator executes all handlers whose filters pass for a given update. Multiple handlers can and do run concurrently.
+
+    **Solutions:**
+
+    1. **Make your filters more specific.** Add additional filter attributes to narrow down which updates each handler accepts. For example, if both a greeting handler and an echo handler match the same messages, add a `[TextContains("hello")]` filter to the greeting handler.
+
+    2. **Use handler priority.** If only one handler should run, assign a high priority to the preferred handler. The execution order is: `Importance` first (CommandHandler > MessageHandler > AnyUpdateHandler), then `Priority` (higher runs first).
+
+       ```csharp
+       [MessageHandler(Priority = 10)]
+       [TextContains("hello")]
+       public class GreetingHandler : MessageHandler { /* runs first */ }
+
+       [MessageHandler(Priority = 0)]
+       public class FallbackHandler : MessageHandler { /* runs after */ }
+       ```
+
+    3. **Restructure into a `BranchingMessageHandler`.** If the multiple handlers belong to the same logical feature, combine them into one branching handler where each branch handles a distinct case.
+  </Accordion>
+
+  <Accordion title="Filter AND vs OR logic confusion">
+    **Symptoms:** A handler fires when you expect it not to, or does not fire when you expect it should.
+
+    **Explanation:** Multiple filter attributes on a single handler are combined with **AND** logic by default. All filters must pass for the handler to execute.
+
+    To combine two filters with **OR** logic, add `Modifiers = FilterModifier.OrNext` to the first filter:
+
+    ```csharp
+    // Runs if the message contains "bot" OR if the bot was @mentioned
+    [MessageHandler]
+    [TextContains("bot", Modifiers = FilterModifier.OrNext)]
+    [Mentioned]
+    public class MentionHandler : MessageHandler { /* … */ }
+    ```
+
+    To **negate** a filter (NOT logic):
+
+    ```csharp
+    // Runs for private messages that do NOT contain "hello"
+    [MessageHandler]
+    [ChatType(ChatType.Private)]
+    [TextContains("hello", Modifiers = FilterModifier.Not)]
+    public class NotHelloHandler : MessageHandler { /* … */ }
+    ```
+
+    Modifiers can be combined with bitwise OR:
+
+    ```csharp
+    Modifiers = FilterModifier.Not | FilterModifier.OrNext
+    ```
+  </Accordion>
+</AccordionGroup>

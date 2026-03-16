@@ -1,0 +1,167 @@
+---
+title: "InlineQueryHandler"
+description: "Abstract base class for handling inline queries and chosen inline results. Only one instance is allowed per bot."
+---
+
+## Overview
+
+`InlineQueryHandler` handles two related update types in a single class:
+
+- **`InlineQuery`** — a user typed `@YourBot ...` in a chat and the results list is open.
+- **`ChosenInlineResult`** — the user picked one of the results your bot returned.
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<Update>
+        └── InlineQueryHandler
+```
+
+<Warning>
+  You can register **only one** `InlineQueryHandler` per bot. Registering more than one is unsupported.
+</Warning>
+
+---
+
+## Registration attribute
+
+### `[InlineQueryHandler]`
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+public class InlineQueryHandlerAttribute(int importance = 0)
+    : UpdateHandlerAttribute<InlineQueryHandler>(UpdateType.InlineQuery, importance)
+```
+
+Passes when the update has a non-null `InlineQuery` **or** a non-null `ChosenInlineResult`.
+
+<ParamField path="importance" type="int">
+  Execution priority. Defaults to `0`.
+</ParamField>
+
+---
+
+## Abstract methods
+
+Instead of overriding `Execute` directly, implement the two abstract methods below.
+
+### `Requested()`
+
+Called when the incoming update is `UpdateType.InlineQuery` (the user is typing in the inline search box).
+
+```csharp
+public abstract Task<Result> Requested(
+    IHandlerContainer<InlineQuery> container,
+    CancellationToken cancellation
+);
+```
+
+### `Chosen()`
+
+Called when the incoming update is `UpdateType.ChosenInlineResult` (the user selected a result).
+
+```csharp
+public abstract Task<Result> Chosen(
+    IHandlerContainer<ChosenInlineResult> container,
+    CancellationToken cancellation
+);
+```
+
+---
+
+## Protected properties
+
+<ResponseField name="QueryContainer" type="IHandlerContainer&lt;InlineQuery&gt;">
+  Set before `Requested()` is called. Provides the `InlineQuery`-typed container.
+</ResponseField>
+
+<ResponseField name="ChosenContainer" type="IHandlerContainer&lt;ChosenInlineResult&gt;">
+  Set before `Chosen()` is called. Provides the `ChosenInlineResult`-typed container.
+</ResponseField>
+
+<ResponseField name="InputQuery" type="InlineQuery">
+  Shorthand for `QueryContainer.ActualUpdate`. Available only inside `Requested()`.
+</ResponseField>
+
+<ResponseField name="InputChosen" type="ChosenInlineResult">
+  Shorthand for `ChosenContainer.ActualUpdate`. Available only inside `Chosen()`.
+</ResponseField>
+
+---
+
+## Protected helper methods
+
+### `Answer()`
+
+Sends up to 50 inline results back to Telegram. Must be called inside `Requested()`.
+
+```csharp
+protected async Task Answer(
+    IEnumerable<InlineQueryResult> results,
+    int? cacheTime = null,
+    bool isPersonal = false,
+    string? nextOffset = null,
+    InlineQueryResultsButton? button = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+<ParamField path="results" type="IEnumerable&lt;InlineQueryResult&gt;" required>
+  The results to display. Telegrator silently truncates this to 50 items (the Telegram API maximum).
+</ParamField>
+
+<ParamField path="cacheTime" type="int?">
+  Seconds the result may be cached client-side. `null` lets Telegram decide.
+</ParamField>
+
+<ParamField path="isPersonal" type="bool">
+  When `true`, the cache is per-user rather than global. Defaults to `false`.
+</ParamField>
+
+<ParamField path="nextOffset" type="string?">
+  Pass-through offset for pagination. Set this to allow the user to scroll to the next page of results.
+</ParamField>
+
+<ParamField path="button" type="InlineQueryResultsButton?">
+  An optional button shown above the results.
+</ParamField>
+
+---
+
+## Usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.InlineQueryResults;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+
+[InlineQueryHandler]
+public class SearchHandler : InlineQueryHandler
+{
+    public override async Task<Result> Requested(
+        IHandlerContainer<InlineQuery> container,
+        CancellationToken cancellation)
+    {
+        string query = InputQuery.Query;
+
+        var results = new List<InlineQueryResult>
+        {
+            new InlineQueryResultArticle(
+                id: "1",
+                title: $"Echo: {query}",
+                inputMessageContent: new InputTextMessageContent(query))
+        };
+
+        await Answer(results, cancellationToken: cancellation);
+        return Result.Ok();
+    }
+
+    public override Task<Result> Chosen(
+        IHandlerContainer<ChosenInlineResult> container,
+        CancellationToken cancellation)
+    {
+        Console.WriteLine($"User chose result id={InputChosen.ResultId}");
+        return Task.FromResult(Result.Ok());
+    }
+}
+```

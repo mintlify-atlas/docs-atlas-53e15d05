@@ -1,0 +1,249 @@
+---
+title: 'Chat filter attributes'
+description: 'Attributes for filtering message updates based on the chat context — type, ID, title, username, name, and forum flag. Also covers mention and reply filters.'
+---
+
+Chat filter attributes extend `MessageFilterAttribute` and inspect the `Chat` field of the message. They let you restrict handlers to specific chat types, individual chats, or messages with particular characteristics relative to the conversation.
+
+## Chat identity filters
+
+### `ChatTypeAttribute`
+
+Filters messages from chats of a specific type.
+
+```csharp
+public class ChatTypeAttribute : MessageFilterAttribute
+```
+
+<ParamField path="type" type="ChatType" required>
+  One of `ChatType.Private`, `ChatType.Group`, `ChatType.Supergroup`, `ChatType.Channel`, or `ChatType.Sender`.
+</ParamField>
+
+Or use the flags overload to match multiple types:
+
+<ParamField path="flags" type="ChatTypeFlags" required>
+  A bitwise combination of `ChatTypeFlags` values:
+  `ChatTypeFlags.Private`, `ChatTypeFlags.Group`, `ChatTypeFlags.Supergroup`, `ChatTypeFlags.Channel`, `ChatTypeFlags.Sender`.
+</ParamField>
+
+```csharp
+// Private chats only
+[MessageHandler]
+[ChatType(ChatType.Private)]
+public class PrivateChatHandler : MessageHandler { ... }
+
+// Groups and supergroups
+[MessageHandler]
+[ChatType(ChatTypeFlags.Group | ChatTypeFlags.Supergroup)]
+public class GroupHandler : MessageHandler { ... }
+```
+
+---
+
+### `ChatIdAttribute`
+
+Filters messages from a specific chat identified by its numeric ID.
+
+```csharp
+public class ChatIdAttribute(long id) : MessageFilterAttribute
+```
+
+<ParamField path="id" type="long" required>
+  The numeric chat ID to match.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[ChatId(-1001234567890L)]
+public class SpecificGroupHandler : MessageHandler { ... }
+```
+
+---
+
+### `ChatIsForumAttribute`
+
+Filters messages from forum chats (supergroups with topics enabled).
+
+```csharp
+public class ChatIsForumAttribute() : MessageFilterAttribute
+```
+
+No parameters.
+
+---
+
+### `ChatTitleAttribute`
+
+Filters messages from chats with a specific title.
+
+```csharp
+public class ChatTitleAttribute : MessageFilterAttribute
+```
+
+<ParamField path="title" type="string?" required>
+  The chat title to match.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison">
+  Comparison semantics. Defaults to `InvariantCulture` when omitted.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[ChatTitle("Support Chat", StringComparison.OrdinalIgnoreCase)]
+public class SupportChatHandler : MessageHandler { ... }
+```
+
+---
+
+### `ChatUsernameAttribute`
+
+Filters messages from chats with a specific `@username`.
+
+```csharp
+public class ChatUsernameAttribute : MessageFilterAttribute
+```
+
+<ParamField path="userName" type="string?" required>
+  The chat username to match.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison">
+  Comparison semantics. Defaults to `InvariantCulture`.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[ChatUsername("mychannel")]
+public class ChannelHandler : MessageHandler { ... }
+```
+
+---
+
+### `ChatNameAttribute`
+
+Filters messages from chats (typically private chats or bots) by first name and optionally last name.
+
+```csharp
+public class ChatNameAttribute : MessageFilterAttribute
+```
+
+<ParamField path="firstName" type="string?" required>
+  The chat first name to match.
+</ParamField>
+
+<ParamField path="lastName" type="string?" required>
+  The chat last name to match. Pass `null` to skip last name matching.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison">
+  Comparison semantics.
+</ParamField>
+
+---
+
+## Mention filters
+
+### `MentionedAttribute`
+
+Filters messages that contain a `@mention` entity. You can require the mention to match a specific username or occur at a specific offset.
+
+```csharp
+public class MentionedAttribute : MessageFilterAttribute
+```
+
+Four overloads:
+
+| Constructor | Description |
+|-------------|-------------|
+| `Mentioned()` | Any `@mention` anywhere in the message |
+| `Mentioned(int offset)` | Any `@mention` at a specific character offset |
+| `Mentioned(string mention)` | A specific mention text (e.g. `"@mybot"`) anywhere |
+| `Mentioned(string mention, int offset)` | A specific mention at a specific offset |
+
+```csharp
+[MessageHandler]
+[Mentioned("@mybot")]
+public class BotMentionedHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("You mentioned me!");
+    }
+}
+```
+
+---
+
+## Reply filters
+
+### `HasReplyAttribute`
+
+Filters messages that are a reply to another message.
+
+```csharp
+public class HasReplyAttribute(int replyDepth = 1) : MessageFilterAttribute
+```
+
+<ParamField path="replyDepth" type="int" default="1">
+  How deep in the reply chain to check. `1` means the message must directly reply to at least one other message.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[HasReply]
+public class ReplyHandler : MessageHandler { ... }
+```
+
+---
+
+### `MeRepliedAttribute`
+
+Filters messages that are a direct reply to a message sent by this bot.
+
+```csharp
+public class MeRepliedAttribute() : MessageFilterAttribute
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[MeReplied]
+public class BotReplyHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("You replied to my message!");
+    }
+}
+```
+
+---
+
+### `FromReplyChainAttribute`
+
+Traverses the reply chain and applies subsequent filters to the replied-to message rather than the current one.
+
+```csharp
+public class FromReplyChainAttribute(int replyDepth = 1) : MessageFilterAttribute
+```
+
+<ParamField path="replyDepth" type="int" default="1">
+  How many levels up the reply chain to traverse before running downstream filters.
+</ParamField>
+
+```csharp
+// Responds only when the user replies to a message that contains a URL
+[MessageHandler]
+[FromReplyChain]
+[MessageHasEntity(MessageEntityType.Url)]
+public class ReplyHasUrlHandler : MessageHandler { ... }
+```
+
+---
+
+## See also
+
+- [Message filter attributes](/api/annotations/message-filters)
+- [Sender filter attributes](/api/annotations/sender-filters)

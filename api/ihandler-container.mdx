@@ -1,0 +1,229 @@
+---
+title: "IHandlerContainer"
+description: "Execution context passed to every handler, carrying the update, client, filters, state storage, and awaiting infrastructure."
+---
+
+## Overview
+
+When Telegrator invokes a handler it wraps all contextual data in an `IHandlerContainer<TUpdate>`. The container is the single source of truth for everything the handler needs: the incoming update, the bot client, completed filter results, state storage, and the awaiting provider.
+
+```
+IHandlerContainer                     // base, non-generic
+  └── IHandlerContainer<TUpdate>      // adds ActualUpdate : TUpdate
+        └── HandlerContainer<TUpdate> // concrete implementation
+```
+
+Inside a handler class you access the container through the protected `Container` property (and its shorthand properties like `Input`, `Client`, etc.). You can also receive it directly if you override `Execute`.
+
+---
+
+## IHandlerContainer (base)
+
+<ResponseField name="HandlingUpdate" type="Update">
+  The raw `Telegram.Bot.Types.Update` being processed, regardless of its specific type.
+</ResponseField>
+
+<ResponseField name="Client" type="ITelegramBotClient">
+  The Telegram Bot API client. Use this to make any API call that is not covered by the handler's built-in helper methods.
+</ResponseField>
+
+<ResponseField name="ExtraData" type="Dictionary&lt;string, object&gt;">
+  Arbitrary key/value store that is shared across filter and handler execution for the same update. Filters can put pre-computed values here for handlers to consume.
+</ResponseField>
+
+<ResponseField name="CompletedFilters" type="CompletedFiltersList">
+  The list of filters that successfully passed for this invocation. Use `CompletedFilters.Get<TAttribute>(index)` to retrieve a collectible filter attribute and read its extracted values (e.g., `CommandHandlerAttribute.ReceivedCommand`).
+</ResponseField>
+
+<ResponseField name="AwaitingProvider" type="IAwaitingProvider">
+  Provides access to the awaiting infrastructure. Normally you use the extension methods on the container (see below) rather than this property directly.
+</ResponseField>
+
+<ResponseField name="StateStorage" type="IStateStorage">
+  The key/value state store for the current bot instance. Supports `GetAsync<T>`, `SetAsync<T>`, and `DeleteAsync`.
+</ResponseField>
+
+---
+
+## IHandlerContainer&lt;TUpdate&gt;
+
+Adds one property on top of the base interface:
+
+<ResponseField name="ActualUpdate" type="TUpdate">
+  The strongly-typed update object (e.g., `Message`, `CallbackQuery`, `InlineQuery`). This is the same value exposed as `Input` inside handler classes.
+</ResponseField>
+
+---
+
+## Extension methods on `IHandlerContainer<Message>`
+
+Defined in `AbstractHandlerContainerExtensions` (`TypesExtensions.cs`).
+
+### `Reply()`
+
+Sends a message to the same chat **as a reply** to the incoming message (sets `ReplyParameters` automatically).
+
+```csharp
+Task<Message> Reply(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    ReplyMarkup? replyMarkup = null,
+    LinkPreviewOptions? linkPreviewOptions = null,
+    int? messageThreadId = null,
+    IEnumerable<MessageEntity>? entities = null,
+    bool disableNotification = false,
+    bool protectContent = false,
+    string? messageEffectId = null,
+    string? businessConnectionId = null,
+    bool allowPaidBroadcast = false,
+    int? directMessageTopicId = null,
+    SuggestedPostParameters? suggestedPostParameters = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+### `Responce()`
+
+Sends a message to the same chat **without automatically quoting** the incoming message. The `replyParameters` argument is optional and caller-controlled.
+
+```csharp
+Task<Message> Responce(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    ReplyParameters? replyParameters = null,
+    ReplyMarkup? replyMarkup = null,
+    ...
+)
+```
+
+### `React()`
+
+Sets the bot's emoji reaction on the incoming message.
+
+```csharp
+Task React(ReactionType reaction, bool isBig = false, CancellationToken cancellationToken = default)
+Task React(IEnumerable<ReactionType> reactions, bool isBig = false, CancellationToken cancellationToken = default)
+```
+
+---
+
+## Extension methods on `IHandlerContainer<CallbackQuery>`
+
+### `Responce()`
+
+Sends a new message to the chat where the callback query's originating message lives.
+
+```csharp
+Task<Message> Responce(string text, ParseMode parseMode = ParseMode.None, ...)
+```
+
+### `EditMessage()`
+
+Edits the text of the message that the inline keyboard button was attached to.
+
+```csharp
+Task<Message> EditMessage(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    InlineKeyboardMarkup? replyMarkup = null,
+    IEnumerable<MessageEntity>? entities = null,
+    LinkPreviewOptions? linkPreviewOptions = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+### `AnswerCallbackQuery()`
+
+Acknowledges the callback query and optionally shows a toast or alert to the user.
+
+```csharp
+Task AnswerCallbackQuery(
+    string? text = null,
+    bool showAlert = false,
+    string? url = null,
+    int cacheTime = 0,
+    CancellationToken cancellationToken = default
+)
+```
+
+---
+
+## Extension methods on `IHandlerContainer<InlineQuery>`
+
+### `AnswerInlineQuery()`
+
+Sends up to 50 results back to Telegram in response to an inline query.
+
+```csharp
+Task AnswerInlineQuery(
+    IEnumerable<InlineQueryResult> results,
+    int? cacheTime = null,
+    bool isPersonal = false,
+    string? nextOffset = null,
+    InlineQueryResultsButton? button = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+---
+
+## Awaiting extension methods
+
+The awaiting extensions allow a running handler to pause and wait for the **same user** to send the next message (or any other update type).
+
+### `AwaitMessage()`
+
+```csharp
+AwaiterHandlerBuilder<Message> AwaitMessage(this IHandlerContainer container)
+```
+
+Returns a builder you call `.Await()` on:
+
+```csharp
+public override async Task<Result> Execute(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellation)
+{
+    await container.Reply("What is your name?", cancellationToken: cancellation);
+
+    // Block until the same sender sends the next message
+    Message reply = await container.AwaitMessage().Await(cancellation);
+
+    await container.Reply($"Hello, {reply.Text}!", cancellationToken: cancellation);
+    return Result.Ok();
+}
+```
+
+---
+
+## Full usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+
+[MessageHandler]
+public class GreetHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        // Access the raw update via container
+        long chatId = container.HandlingUpdate.Message!.Chat.Id;
+
+        // Use the shorthand helpers
+        await container.Reply("Hello!", cancellationToken: cancellation);
+
+        // Read a value stored by a filter
+        // string cmd = container.CompletedFilters.Get<CommandHandlerAttribute>(0).ReceivedCommand;
+
+        // Access state
+        string? savedValue = await container.StateStorage
+            .GetAsync<string>($"user:{chatId}", cancellation);
+
+        return Result.Ok();
+    }
+}
+```

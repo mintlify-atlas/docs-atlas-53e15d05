@@ -1,122 +1,152 @@
 {
   "$schema": "https://mintlify.com/docs.json",
-  "theme": "mint",
-  "name": "Mint Starter Kit",
+  "name": "Telegrator",
+  "theme": "maple",
   "colors": {
-    "primary": "#16A34A",
-    "light": "#07C983",
-    "dark": "#15803D"
+    "primary": "#816672",
+    "light": "#2a303d",
+    "dark": "#e1e0df"
   },
-  "favicon": "/favicon.svg",
+  "favicon": "https://media.brand.dev/8a7472e7-d658-4113-a471-829cb745fed7.png",
+  "logo": {
+    "light": "https://media.brand.dev/ec0ed82b-ba36-4502-85e7-89076a69a033.png",
+    "dark": "https://media.brand.dev/ec0ed82b-ba36-4502-85e7-89076a69a033.png"
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/Rikitav/telegrator"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/Rikitav/telegrator"
+    }
+  },
   "navigation": {
     "tabs": [
       {
-        "tab": "Guides",
+        "tab": "Documentation",
         "groups": [
           {
-            "group": "Getting started",
+            "group": "Get Started",
             "pages": [
-              "index",
+              "introduction",
               "quickstart",
-              "development"
+              "installation"
             ]
           },
           {
-            "group": "Customization",
+            "group": "Core Concepts",
             "pages": [
-              "essentials/settings",
-              "essentials/navigation"
+              "concepts/handler-system",
+              "concepts/filter-system",
+              "concepts/state-management",
+              "concepts/update-routing",
+              "concepts/aspects"
             ]
           },
           {
-            "group": "Writing content",
+            "group": "Guides",
             "pages": [
-              "essentials/markdown",
-              "essentials/code",
-              "essentials/images",
-              "essentials/reusable-snippets"
+              "guides/commands",
+              "guides/callback-queries",
+              "guides/awaiting-mechanism",
+              "guides/branching-handlers",
+              "guides/method-handlers",
+              "guides/custom-filters",
+              "guides/hosting",
+              "guides/webhook"
             ]
           },
           {
-            "group": "AI tools",
+            "group": "Packages",
             "pages": [
-              "ai-tools/cursor",
-              "ai-tools/claude-code",
-              "ai-tools/windsurf"
+              "packages/telegrator-hosting",
+              "packages/telegrator-hosting-web",
+              "packages/telegrator-redis-state",
+              "packages/telegrator-localized"
+            ]
+          },
+          {
+            "group": "Best Practices",
+            "pages": [
+              "best-practices/project-organization",
+              "best-practices/testing",
+              "best-practices/performance",
+              "best-practices/error-handling"
+            ]
+          },
+          {
+            "group": "FAQ & Troubleshooting",
+            "pages": [
+              "troubleshooting/common-issues",
+              "troubleshooting/debugging"
             ]
           }
         ]
       },
       {
-        "tab": "API reference",
+        "tab": "API Reference",
         "groups": [
           {
-            "group": "API documentation",
+            "group": "Core API",
             "pages": [
-              "api-reference/introduction"
+              "api/telegrator-client",
+              "api/telegrator-options",
+              "api/ihandler-container"
             ]
           },
           {
-            "group": "Endpoint examples",
+            "group": "Handlers",
             "pages": [
-              "api-reference/endpoint/get",
-              "api-reference/endpoint/create",
-              "api-reference/endpoint/delete",
-              "api-reference/endpoint/webhook"
+              "api/handlers/message-handler",
+              "api/handlers/command-handler",
+              "api/handlers/callback-query-handler",
+              "api/handlers/any-update-handler",
+              "api/handlers/inline-query-handler",
+              "api/handlers/branching-handlers"
+            ]
+          },
+          {
+            "group": "Annotations & Filters",
+            "pages": [
+              "api/annotations/message-filters",
+              "api/annotations/text-filters",
+              "api/annotations/sender-filters",
+              "api/annotations/chat-filters",
+              "api/annotations/command-filters",
+              "api/annotations/state-filters",
+              "api/annotations/callback-filters"
+            ]
+          },
+          {
+            "group": "State Management",
+            "pages": [
+              "api/states/state-machine",
+              "api/states/enum-state",
+              "api/states/numeric-state",
+              "api/states/string-state"
+            ]
+          },
+          {
+            "group": "Aspects",
+            "pages": [
+              "api/aspects/ipreprocessor",
+              "api/aspects/ipostprocessor",
+              "api/aspects/execution-attributes"
+            ]
+          },
+          {
+            "group": "Hosting",
+            "pages": [
+              "api/hosting/telegram-bot-host",
+              "api/hosting/telegram-bot-web-host",
+              "api/hosting/hosted-bot-info"
             ]
           }
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "Documentation",
-          "href": "https://mintlify.com/docs",
-          "icon": "book-open-cover"
-        },
-        {
-          "anchor": "Blog",
-          "href": "https://mintlify.com/blog",
-          "icon": "newspaper"
-        }
-      ]
-    }
-  },
-  "logo": {
-    "light": "/logo/light.svg",
-    "dark": "/logo/dark.svg"
-  },
-  "navbar": {
-    "links": [
-      {
-        "label": "Support",
-        "href": "mailto:hi@mintlify.com"
-      }
-    ],
-    "primary": {
-      "type": "button",
-      "label": "Dashboard",
-      "href": "https://dashboard.mintlify.com"
-    }
-  },
-  "contextual": {
-    "options": [
-     "copy",
-     "view",
-     "chatgpt",
-     "claude",
-     "perplexity",
-     "mcp",
-     "cursor",
-     "vscode"
-   ]
-  },
-  "footer": {
-    "socials": {
-      "x": "https://x.com/mintlify",
-      "github": "https://github.com/mintlify",
-      "linkedin": "https://linkedin.com/company/mintlify"
-    }
+    ]
   }
 }

@@ -1,0 +1,237 @@
+---
+title: "Debugging guide"
+description: "Techniques for tracing update flow, verifying handler registration, and diagnosing filter problems."
+---
+
+## Enabling logging
+
+Telegrator uses a lightweight, zero-dependency logging system built around `TelegratorLogging`. Register at least one adapter at the start of `Program.cs` before calling `StartReceiving()` or `Run()`:
+
+```csharp
+using Telegrator.Logging;
+
+// Write all levels to the console, with timestamps
+TelegratorLogging.AddAdapter(new ConsoleLogger(LogLevel.Debug, includeTimestamp: true));
+TelegratorLogging.MinimalLevel = LogLevel.Debug;
+```
+
+`ConsoleLogger` color-codes output by level:
+
+| Level | Color |
+|---|---|
+| `Trace` | Gray |
+| `Debug` | Cyan |
+| `Information` | White |
+| `Warning` | Yellow |
+| `Error` | Red |
+
+### Custom adapter
+
+Implement `ITelegratorLogger` to forward log messages to any destination (file, Seq, Serilog sink, etc.):
+
+```csharp
+public class FileLogger : ITelegratorLogger
+{
+    private readonly string _path;
+
+    public FileLogger(string path) => _path = path;
+
+    public void Log(LogLevel level, string message, Exception? exception = null)
+    {
+        var line = $"[{DateTime.UtcNow:O}] [{level}] {message}";
+        if (exception != null)
+            line += $" | {exception}";
+
+        File.AppendAllText(_path, line + Environment.NewLine);
+    }
+}
+
+TelegratorLogging.AddAdapter(new FileLogger("bot-debug.log"));
+```
+
+### Hosted applications
+
+When using `Telegrator.Hosting`, `ILogger<T>` from `Microsoft.Extensions.Logging` is also available through constructor injection. You can use both `TelegratorLogging` and the standard logger in the same application:
+
+```csharp
+[MessageHandler]
+public class MyHandler : MessageHandler
+{
+    private readonly ILogger<MyHandler> _logger;
+
+    public MyHandler(ILogger<MyHandler> logger) => _logger = logger;
+
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        _logger.LogDebug(
+            "Executing for user {UserId}, text: {Text}",
+            container.Input.From?.Id,
+            container.Input.Text);
+
+        return Ok;
+    }
+}
+```
+
+Configure the log level for Telegrator in `appsettings.json`:
+
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Telegrator": "Debug"
+    }
+  }
+}
+```
+
+---
+
+## Tracing update flow through the router
+
+The update router evaluates handlers in this order:
+
+1. An update arrives (long-polling or webhook).
+2. The router iterates all registered handlers sorted by `Importance`, then `Priority`.
+3. For each handler, all filter attributes are evaluated in declaration order.
+4. Handlers where all filters pass are selected.
+5. Selected handlers execute concurrently (subject to `MaximumParallelWorkingHandlers`).
+
+To trace this flow manually, add a low-priority `AnyUpdateHandler` that logs every incoming update:
+
+```csharp
+[AnyUpdateHandler(Priority = int.MinValue)]
+public class UpdateTracerHandler : AnyUpdateHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Update> container,
+        CancellationToken cancellation)
+    {
+        var update = container.HandlingUpdate;
+        TelegratorLogging.LogDebug(
+            "[Tracer] Update #{Id} Type={Type} UserId={UserId}",
+            update.Id,
+            update.Type,
+            update.Message?.From?.Id ?? update.CallbackQuery?.From.Id);
+
+        return Ok;
+    }
+}
+```
+
+<Tip>
+Register `UpdateTracerHandler` only in your development or staging environment. Remove it (or guard it with a conditional registration) before deploying to production.
+</Tip>
+
+---
+
+## Testing filters in isolation
+
+Because `CanPass` is a synchronous, pure method, you can test any filter by constructing a `FilterExecutionContext<T>` directly:
+
+```csharp
+// Test that AdminOnlyAttribute blocks non-admin users
+var filter = new AdminOnlyAttribute();
+filter.AddAdmin(100);
+
+var message = new Message { From = new User { Id = 999 } };
+var context = new FilterExecutionContext<Message>(message, botInfo: null!);
+
+bool result = filter.CanPass(context); // false
+```
+
+To debug a filter that is not behaving as expected, add a temporary `Console.WriteLine` inside `CanPass` and send a test message:
+
+```csharp
+public override bool CanPass(FilterExecutionContext<Message> context)
+{
+    var userId = context.Input.From?.Id;
+    var passes = _adminIds.Contains(userId);
+    Console.WriteLine($"[AdminOnlyFilter] UserId={userId} Passes={passes}");
+    return passes;
+}
+```
+
+---
+
+## Verifying handler registration
+
+To confirm which handlers are registered at startup, add a diagnostic log before calling `Run()`:
+
+```csharp
+var builder = TelegramBotHost.CreateBuilder();
+builder.Handlers.CollectHandlersAssemblyWide();
+
+var host = builder.Build();
+
+// Log registered handlers
+foreach (var handler in host.UpdateRouter.RegisteredHandlers)
+{
+    TelegratorLogging.LogInformation("Registered handler: {Name}", handler.GetType().Name);
+}
+
+host.Run();
+```
+
+If a handler you expect is missing from the list:
+
+- Confirm it has the correct handler type attribute (`[MessageHandler]`, `[CommandHandler]`, etc.).
+- Check that `CollectHandlersAssemblyWide()` is scanning the assembly where the handler class lives. If the handler is in a different project, use `CollectHandlersDomainWide()` or register it explicitly with `AddHandler<T>()`.
+
+---
+
+## Common debugging patterns
+
+<AccordionGroup>
+  <Accordion title="Handler executes but does not reply">
+    Check that you are awaiting the `Reply()` call and not discarding the task:
+
+    ```csharp
+    // Wrong: fire-and-forget
+    Reply("Hello!");
+    return Ok;
+
+    // Correct
+    await Reply("Hello!", cancellationToken: cancellation);
+    return Ok;
+    ```
+
+    Also verify that the bot has permission to send messages in the target chat.
+  </Accordion>
+
+  <Accordion title="Filter passes in tests but not in production">
+    If a filter that passes locally fails when deployed, the most common cause is a state dependency: the filter reads from a static collection (admin IDs, rate-limit counters) that is populated in one environment but not the other.
+
+    For filters that depend on configuration or database content, use `HostedTelegramBotInfo.Services` to resolve the data at evaluation time rather than caching it in a static field.
+  </Accordion>
+
+  <Accordion title="Awaiting update is never delivered">
+    When using `container.AwaitMessage()`, the next message from the same user is captured by the awaiting mechanism. If the bot never receives it:
+
+    - Verify the user is sending a message (not a callback or other update type) to the same chat.
+    - Check that `ExclusiveAwaitingHandlerRouting` is enabled in `TelegratorOptions` if you have catch-all handlers that could intercept the awaited update.
+    - Confirm that `CancellationToken` passed to the await call has not already been cancelled.
+  </Accordion>
+
+  <Accordion title="NullReferenceException inside a handler">
+    Telegram does not guarantee that all fields are populated on every update. Fields like `Message.From`, `Message.Text`, and `CallbackQuery.Data` can be `null`. Use null-conditional operators and validate input:
+
+    ```csharp
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        var userId = container.Input.From?.Id;
+        if (userId == null)
+            return Result.Fault();
+
+        var text = container.Input.Text ?? string.Empty;
+        await Reply($"User {userId}: {text}", cancellationToken: cancellation);
+        return Ok;
+    }
+    ```
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,142 @@
+---
+title: 'State filter attributes'
+description: 'Attributes for routing updates to handlers based on the current state machine value for the sender or chat.'
+---
+
+State filter attributes let you declare which state a user or chat must be in before an update reaches a handler. They work with the state machine infrastructure and support enum, numeric, and string states.
+
+## `StateAttribute<TKey, TValue>`
+
+Generic state filter that matches any `IEquatable<T>` state value. Most applications use the typed convenience aliases below, but you can use this class directly for custom state types.
+
+```csharp
+public class StateAttribute<TKey, TValue>(TValue? value)
+    : UpdateFilterAttribute<Update>
+    where TKey : IStateKeyResolver, new()
+    where TValue : IEquatable<TValue>
+```
+
+<ParamField path="value" type="TValue?" required>
+  The state value to match. Pass `null` or the initial enum value to match the absence of state.
+</ParamField>
+
+`AllowedTypes` is `Update.AllTypes` — state filters apply to every update type.
+
+**Type parameters**
+
+| Parameter | Constraint | Description |
+|-----------|------------|-------------|
+| `TKey` | `IStateKeyResolver, new()` | Resolves the storage key from the update. Use `SenderIdResolver` or `ChatIdResolver`. |
+| `TValue` | `IEquatable<TValue>` | The state value type. |
+
+---
+
+## Enum state filter
+
+The most common pattern. Declare an enum whose first value represents "no state", then use `StateAttribute` with `SenderIdResolver` or `ChatIdResolver` as the key resolver.
+
+```csharp
+public enum RegistrationState
+{
+    None,          // initial / no active state
+    AwaitingName,
+    AwaitingEmail,
+    Confirming
+}
+```
+
+```csharp
+[MessageHandler]
+[State<SenderIdResolver, RegistrationState>(RegistrationState.AwaitingName)]
+public class AwaitingNameHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        // Advance state to AwaitingEmail
+        var sm = StateStorage
+            .GetStateMachine<RegistrationState>(HandlingUpdate)
+            .BySenderId();
+        await sm.Advance();
+
+        await Reply("Got your name! Now enter your email.");
+    }
+}
+```
+
+---
+
+## Key resolvers
+
+The `TKey` type parameter determines how the storage key is derived from the incoming update.
+
+| Resolver class | State scope |
+|----------------|-------------|
+| `SenderIdResolver` | Per-user — each sender has independent state |
+| `ChatIdResolver` | Per-chat — all members of a chat share state |
+
+---
+
+## Numeric state filter
+
+Use `StateAttribute<TKey, int>` when you need simple integer step tracking.
+
+```csharp
+[MessageHandler]
+[State<SenderIdResolver, int>(1)]
+public class StepOneHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        // Move from step 1 to step 2 manually via IStateStorage
+        await StateStorage.SetAsync(
+            new SenderIdResolver().ResolveKey(HandlingUpdate),
+            2);
+
+        await Reply("Step 1 complete. Proceeding to step 2.");
+    }
+}
+```
+
+---
+
+## String state filter
+
+Use `StateAttribute<TKey, string>` for named workflow steps.
+
+```csharp
+[MessageHandler]
+[State<SenderIdResolver, string>("awaiting_city")]
+public class AwaitingCityHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await StateStorage.SetAsync(
+            new SenderIdResolver().ResolveKey(HandlingUpdate),
+            "awaiting_zip");
+
+        await Reply("Got your city! Now enter your ZIP code.");
+    }
+}
+```
+
+---
+
+## Clearing state
+
+To return a user to the initial (no-state) condition, call `Reset()` on the state machine or delete the key directly:
+
+```csharp
+var sm = StateStorage
+    .GetStateMachine<RegistrationState>(HandlingUpdate)
+    .BySenderId();
+await sm.Reset();
+```
+
+---
+
+## See also
+
+- [State machine](/api/states/state-machine)
+- [Enum state](/api/states/enum-state)
+- [Numeric state](/api/states/numeric-state)
+- [String state](/api/states/string-state)

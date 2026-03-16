@@ -1,0 +1,174 @@
+---
+title: "Telegrator.RedisStateStorage"
+description: "Persist bot state across restarts and across multiple instances using Redis."
+---
+
+By default, Telegrator stores state in memory. This works fine for a single-process bot, but state is lost when the process restarts and cannot be shared across multiple bot instances. `Telegrator.RedisStateStorage` replaces the in-memory storage with a Redis-backed `IStateStorage` implementation that serializes state to JSON.
+
+## Installation
+
+```shell
+dotnet add package Telegrator.RedisStateStorage
+```
+
+**Requirements:** .NET Standard 2.1 or later, `Telegrator`.
+
+---
+
+## How it integrates with the state machine system
+
+Telegrator's state system is built on `IStateStorage`, an interface with three operations:
+
+```csharp
+public interface IStateStorage
+{
+    Task SetAsync<T>(string key, T state, CancellationToken cancellationToken);
+    Task<T?> GetAsync<T>(string key, CancellationToken cancellationToken);
+    Task DeleteAsync(string key, CancellationToken cancellationToken = default);
+}
+```
+
+`RedisStateStorage` implements this interface using [StackExchange.Redis](https://stackexchange.github.io/StackExchange.Redis/). States are serialized with `System.Text.Json` before being written to the Redis database, and deserialized when read back:
+
+```csharp
+public class RedisStateStorage(IConnectionMultiplexer redis) : IStateStorage
+{
+    private readonly IDatabase _db = redis.GetDatabase();
+
+    public async Task SetAsync<T>(string key, T state, CancellationToken cancellationToken)
+    {
+        string json = JsonSerializer.Serialize(state);
+        await _db.StringSetAsync(key, json);
+    }
+
+    public async Task<T?> GetAsync<T>(string key, CancellationToken cancellationToken)
+    {
+        RedisValue json = await _db.StringGetAsync(key);
+        string? jsonStr = json;
+
+        if (jsonStr is null)
+            return default;
+
+        return JsonSerializer.Deserialize<T?>(json: jsonStr);
+    }
+
+    public async Task DeleteAsync(string key, CancellationToken cancellationToken = default)
+    {
+        await _db.KeyDeleteAsync(key);
+    }
+}
+```
+
+All state operations — `Advance()`, `Retreat()`, `Reset()`, `Current()` — go through `IStateStorage`, so switching to `RedisStateStorage` requires no changes to handler code.
+
+---
+
+## Registration
+
+Register `RedisStateStorage` as the `IStateStorage` implementation in your host's DI container:
+
+```csharp
+using Telegrator.Hosting;
+using Telegrator.States;
+using StackExchange.Redis;
+
+TelegramBotHostBuilder builder = TelegramBotHost.CreateBuilder(new HostApplicationBuilderSettings()
+{
+    Args = args,
+    ApplicationName = "TelegramBotHost example",
+});
+
+// Register handlers
+builder.Handlers.CollectHandlersAssemblyWide();
+
+// Replace the default in-memory IStateStorage with Redis
+builder.Services.AddSingleton<IStateStorage>(services =>
+    new RedisStateStorage(ConnectionMultiplexer.Connect("server1:6379,server2:6379")));
+
+TelegramBotHost telegramBot = builder.Build();
+telegramBot.SetBotCommands();
+telegramBot.Run();
+```
+
+<Note>
+Register `RedisStateStorage` as a **singleton**. `ConnectionMultiplexer` is designed to be shared across the entire application lifetime; creating multiple instances is wasteful and can exhaust connection limits.
+</Note>
+
+---
+
+## Configuration
+
+The connection string passed to `ConnectionMultiplexer.Connect()` follows the StackExchange.Redis format:
+
+```csharp
+// Single server
+ConnectionMultiplexer.Connect("localhost:6379")
+
+// Multiple servers (Sentinel / Cluster)
+ConnectionMultiplexer.Connect("server1:6379,server2:6379")
+
+// With password and options
+ConnectionMultiplexer.Connect("localhost:6379,password=mypassword,ssl=true")
+```
+
+To read the connection string from `appsettings.json`:
+
+```json
+{
+  "ConnectionStrings": {
+    "Redis": "localhost:6379"
+  }
+}
+```
+
+```csharp
+builder.Services.AddSingleton<IStateStorage>(services =>
+{
+    var config = services.GetRequiredService<IConfiguration>();
+    var connStr = config.GetConnectionString("Redis")!;
+    return new RedisStateStorage(ConnectionMultiplexer.Connect(connStr));
+});
+```
+
+---
+
+## Handler code is unchanged
+
+Switching storage backends is transparent to handlers. The same state machine API works whether state is stored in memory or Redis:
+
+```csharp
+public enum RegistrationState
+{
+    Start = SpecialState.NoState,
+    WaitingForName,
+    WaitingForAge
+}
+
+[CommandHandler]
+[CommandAlias("register")]
+[State<RegistrationState>(RegistrationState.Start)]
+public class StartRegistrationHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        StateStorage.GetStateMachine<RegistrationState>().BySenderId().Advance();
+        await Reply("Please enter your name:", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+[MessageHandler]
+[State<RegistrationState>(RegistrationState.WaitingForName)]
+public class NameInputHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        var name = Input.Text;
+        StateStorage.GetStateMachine<RegistrationState>().BySenderId().Advance();
+        await Reply($"Hello {name}! How old are you?", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+With `RedisStateStorage` registered, state is automatically persisted to Redis and survives bot restarts.

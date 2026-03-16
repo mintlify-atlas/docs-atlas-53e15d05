@@ -1,0 +1,138 @@
+---
+title: 'Enum state'
+description: 'EnumStateMachine<TEnum> — the built-in state machine for C# enum-based conversation flows.'
+---
+
+`EnumStateMachine<TEnum>` maps the values of a C# `enum` to an ordered sequence of states. Calling `Advance()` moves the user forward through the sequence; `Retreat()` moves them backward; `Reset()` returns them to the first value.
+
+## Defining the state enum
+
+Declare an enum whose **first member** represents the absence of active state. By convention this is named `None`, but any name works:
+
+```csharp
+public enum RegistrationState
+{
+    None,           // initial — user has no active state
+    AwaitingName,
+    AwaitingEmail,
+    AwaitingPhone,
+    Complete
+}
+```
+
+The enum does not need any special attributes or base type — just a plain `enum`.
+
+---
+
+## `EnumStateMachine<TEnum>`
+
+```csharp
+public class EnumStateMachine<TEnum> : IStateMachine<TEnum>
+    where TEnum : struct, Enum, IEquatable<TEnum>
+```
+
+`EnumStateMachine<TEnum>` reflects all declared values via `Enum.GetValues` at construction time and uses their declaration order as the state sequence. The key format stored in `IStateStorage` is `"EnumTypeName:resolvedKey"`.
+
+| Operation | Behaviour |
+|-----------|----------|
+| `Current()` | Returns the stored value, or the **first enum value** if nothing is stored |
+| `Advance()` | Moves to the next enum value in declaration order. No-op at the last value |
+| `Retreat()` | Moves to the previous enum value. No-op at the first value |
+| `Reset()` | Stores the first enum value, effectively clearing the state |
+
+---
+
+## Getting the state machine inside a handler
+
+The protected `StateStorage` property on every handler exposes `IStateStorage`. Call `GetStateMachine<TEnum>()` to obtain a configured `StateMachine` wrapper:
+
+```csharp
+var sm = StateStorage
+    .GetStateMachine<RegistrationState>(HandlingUpdate)
+    .BySenderId();   // or .ByChatId()
+```
+
+---
+
+## Complete multi-step registration example
+
+```csharp
+public enum RegistrationState
+{
+    None,
+    AwaitingName,
+    AwaitingEmail,
+    Complete
+}
+
+// /start — kick off the registration flow
+[CommandHandler]
+[CommandAllias("start")]
+public class StartRegistration : CommandHandler
+{
+    public override async Task Handle()
+    {
+        var sm = StateStorage
+            .GetStateMachine<RegistrationState>(HandlingUpdate)
+            .BySenderId();
+
+        await sm.Advance();   // None -> AwaitingName
+        await Reply("Welcome! What is your name?");
+    }
+}
+
+// Collect name
+[MessageHandler]
+[State<SenderIdResolver, RegistrationState>(RegistrationState.AwaitingName)]
+public class CollectName : MessageHandler
+{
+    public override async Task Handle()
+    {
+        var sm = StateStorage
+            .GetStateMachine<RegistrationState>(HandlingUpdate)
+            .BySenderId();
+
+        await sm.Advance();   // AwaitingName -> AwaitingEmail
+        await Reply($"Nice to meet you, {Input.Text}! What is your email?");
+    }
+}
+
+// Collect email
+[MessageHandler]
+[State<SenderIdResolver, RegistrationState>(RegistrationState.AwaitingEmail)]
+public class CollectEmail : MessageHandler
+{
+    public override async Task Handle()
+    {
+        var sm = StateStorage
+            .GetStateMachine<RegistrationState>(HandlingUpdate)
+            .BySenderId();
+
+        await sm.Advance();   // AwaitingEmail -> Complete
+        await Reply("Registration complete!");
+    }
+}
+```
+
+---
+
+## State filter for enums
+
+Use `StateAttribute<TKey, TEnum>` on a handler to match a specific enum value:
+
+```csharp
+[MessageHandler]
+[State<SenderIdResolver, RegistrationState>(RegistrationState.AwaitingName)]
+public class NameStep : MessageHandler { ... }
+```
+
+A handler with `StateAttribute` only activates when the stored state for the resolved key equals the given value. Updates from users with any other state are not routed to it.
+
+---
+
+## See also
+
+- [State machine](/api/states/state-machine)
+- [State filter attributes](/api/annotations/state-filters)
+- [Numeric state](/api/states/numeric-state)
+- [String state](/api/states/string-state)

@@ -1,0 +1,229 @@
+---
+title: "Telegrator.Hosting.Web"
+description: "Add webhook support to your Telegrator bot with ASP.NET Core integration."
+---
+
+`Telegrator.Hosting.Web` extends `Telegrator.Hosting` with webhook-based update receiving via ASP.NET Core. Instead of long-polling, Telegram pushes updates to an HTTPS endpoint on your server — a better fit for production workloads with predictable traffic.
+
+## Installation
+
+```shell
+dotnet add package Telegrator.Hosting.Web
+```
+
+**Requirements:** .NET 10.0 or later, ASP.NET Core, `Telegrator.Hosting`.
+
+---
+
+## Long-polling vs webhook
+
+| | Long-polling | Webhook |
+|---|---|---|
+| **How it works** | Bot continuously polls Telegram for updates. | Telegram sends updates to your HTTPS URL. |
+| **Network** | Outbound connections only. | Requires a public HTTPS endpoint. |
+| **Best for** | Development, simple deployments. | Production, high-traffic bots. |
+| **SSL required** | No. | Yes (valid certificate, port 443/80/88/8443). |
+| **Package** | `Telegrator.Hosting` | `Telegrator.Hosting.Web` |
+
+---
+
+## TelegramBotWebHost.CreateBuilder()
+
+`TelegramBotWebHost.CreateBuilder(WebApplicationOptions)` is the entry point for webhook bots. It wraps `WebApplicationBuilder` and configures the webhook receiver automatically.
+
+```csharp
+using Telegrator.Hosting;
+using Telegrator.Hosting.Web;
+
+TelegramBotWebHostBuilder builder = TelegramBotWebHost.CreateBuilder(new WebApplicationOptions()
+{
+    Args = args,
+    ApplicationName = "MyWebhookBot",
+});
+
+// Register handlers
+builder.Handlers.CollectHandlersAssemblyWide();
+
+// Register services
+builder.Services.AddSingleton<IMyService, MyService>();
+
+// Build and run
+TelegramBotWebHost telegramBot = builder.Build();
+telegramBot.SetBotCommands();
+telegramBot.Run();
+```
+
+### Builder variants
+
+| Method | Description |
+|---|---|
+| `TelegramBotWebHost.CreateBuilder(WebApplicationOptions)` | Standard builder with full middleware support. |
+| `TelegramBotWebHost.CreateSlimBuilder(WebApplicationOptions)` | Minimal builder for reduced startup overhead. |
+| `TelegramBotWebHost.CreateEmptyBuilder(WebApplicationOptions)` | Empty builder — configure everything manually. |
+
+---
+
+## Integrating into an existing WebApplication
+
+If your project already has an `WebApplicationBuilder` (for example, an existing API), use the extension methods:
+
+```csharp
+using Telegrator.Hosting;
+using Telegrator.Hosting.Web;
+
+WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions()
+{
+    Args = args,
+    ApplicationName = "WebApplication example",
+});
+
+// Add Telegrator webhook services
+builder.AddTelegratorWeb();
+
+// Register handlers
+builder.Handlers.CollectHandlersAssemblyWide();
+
+// Register your other services
+builder.Services.AddSingleton<IMyService, MyService>();
+
+// Build and run
+builder.Build()
+    .UseTelegratorWeb()
+    .SetBotCommands()
+    .Run();
+```
+
+---
+
+## WebhookerOptions configuration
+
+`WebhookerOptions` controls how the webhook is registered with Telegram and how incoming requests are validated.
+
+```csharp
+public class WebhookerOptions
+{
+    // HTTPS URL Telegram will POST updates to
+    public string WebhookUri { get; set; } = string.Empty;
+
+    // Optional secret sent in the X-Telegram-Bot-Api-Secret-Token header
+    public string? SecretToken { get; set; } = null;
+
+    // Max simultaneous webhook connections (1–100, default 40)
+    public int MaxConnections { get; set; } = 40;
+
+    // Drop updates that arrived before the bot started
+    public bool DropPendingUpdates { get; set; } = false;
+}
+```
+
+| Property | Description |
+|---|---|
+| `WebhookUri` | Public HTTPS URL Telegram sends updates to. Required. |
+| `SecretToken` | Validates `X-Telegram-Bot-Api-Secret-Token` header. Allowed characters: `A-Z a-z 0-9 _ -`. |
+| `MaxConnections` | Concurrent HTTPS connections allowed (1–100). Lower values reduce load; higher values increase throughput. |
+| `DropPendingUpdates` | Set to `true` to discard queued updates on startup. |
+
+---
+
+## appsettings.json setup
+
+Both `TelegratorOptions` (bot token) and `WebhookerOptions` (webhook settings) must be present:
+
+```json
+{
+  "TelegratorOptions": {
+    "Token": "YOUR_BOT_TOKEN",
+    "ExceptIntersectingCommandAliases": true
+  },
+
+  "WebhookerOptions": {
+    "WebhookUri": "https://your-domain.com/bot",
+    "SecretToken": "your-secret-token",
+    "MaxConnections": 40,
+    "DropPendingUpdates": true
+  },
+
+  "HostOptions": {
+    "ShutdownTimeout": 10,
+    "BackgroundServiceExceptionBehavior": "StopHost"
+  },
+
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Telegrator": "Debug"
+    }
+  }
+}
+```
+
+<Warning>
+`WebhookUri` must be an HTTPS URL. Telegram requires a valid SSL certificate on ports 443, 80, 88, or 8443. Self-signed certificates are supported only for the dedicated webhook ports.
+</Warning>
+
+---
+
+## Complete webhook example
+
+<Steps>
+  <Step title="Install the package">
+    ```shell
+    dotnet add package Telegrator.Hosting.Web
+    ```
+  </Step>
+
+  <Step title="Configure appsettings.json">
+    ```json
+    {
+      "TelegratorOptions": {
+        "Token": "YOUR_BOT_TOKEN"
+      },
+      "WebhookerOptions": {
+        "WebhookUri": "https://your-domain.com/bot",
+        "SecretToken": "a-random-secret",
+        "DropPendingUpdates": true
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="Write Program.cs">
+    ```csharp
+    using Telegrator.Hosting;
+    using Telegrator.Hosting.Web;
+
+    var builder = TelegramBotWebHost.CreateBuilder(new WebApplicationOptions { Args = args });
+
+    builder.Handlers.CollectHandlersAssemblyWide();
+    builder.Services.AddSingleton<IMyService, MyService>();
+
+    var host = builder.Build();
+    host.SetBotCommands();
+    host.Run();
+    ```
+  </Step>
+
+  <Step title="Write your handlers">
+    ```csharp
+    using Telegrator.Annotations;
+    using Telegrator.Handlers;
+
+    [CommandHandler]
+    [CommandAlias("start")]
+    public class StartHandler : CommandHandler
+    {
+        public override async Task<Result> Execute(
+            IHandlerContainer<Message> container,
+            CancellationToken cancellation)
+        {
+            await Reply("Bot is running on webhooks!", cancellationToken: cancellation);
+            return Ok;
+        }
+    }
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+Use a tool like [ngrok](https://ngrok.com) during development to expose a local port over HTTPS, so you can test webhooks before deploying to a server.
+</Tip>

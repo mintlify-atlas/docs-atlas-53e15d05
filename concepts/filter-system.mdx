@@ -1,0 +1,245 @@
+---
+title: "Filter system"
+description: "Declarative C# attributes that gate handler execution to matching Telegram updates."
+keywords: ["filter", "FilterAnnotation", "FilterModifier", "OrNext", "Not", "custom filter", "CanPass"]
+---
+
+Filters are the gatekeepers of bot logic. They are C# attributes applied directly to handler classes (or methods). Before a handler executes, the framework evaluates all of its filter attributes against the incoming update. If any filter does not pass — and no `OrNext` chain saves it — the handler is skipped entirely.
+
+## How filters work
+
+Each filter attribute wraps one or more `IFilter<T>` implementations. When the `UpdateRouter` considers a handler, it builds a `FilterExecutionContext` and calls every filter's `CanPass()` method in attribute declaration order.
+
+```csharp
+[MessageHandler]
+[ChatType(ChatType.Private)]          // filter 1 — must pass
+[TextContains("hello")]               // filter 2 — must pass
+public class HelloHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Hello!", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+Both filters must return `true` (AND logic). If the first filter fails, the remaining filters are not evaluated and the handler is skipped.
+
+## Built-in filter attributes
+
+<Tabs>
+  <Tab title="Text">
+    | Attribute | Passes when… |
+    |---|---|
+    | `[TextContains(s)]` | message text contains `s` |
+    | `[TextStartsWith(s)]` | message text starts with `s` |
+    | `[TextEndsWith(s)]` | message text ends with `s` |
+    | `[TextEquals(s)]` | message text equals `s` |
+    | `[HasText]` | message has any non-empty text |
+    | `[TextContainsWord(w)]` | message contains `w` as a whole word (no adjacent letters) |
+
+    All text filters accept an optional `StringComparison` parameter:
+
+    ```csharp
+    [TextContains("hello", StringComparison.InvariantCultureIgnoreCase)]
+    ```
+  </Tab>
+
+  <Tab title="Sender">
+    | Attribute | Passes when… |
+    |---|---|
+    | `[FromUserId(id)]` | sender's user ID equals `id` |
+    | `[FromUser(firstName)]` | sender's first name matches |
+    | `[FromUser(firstName, lastName)]` | both name parts match |
+    | `[FromUsername(username)]` | sender's username matches |
+    | `[FromBot]` | sender is a bot |
+    | `[NotFromBot]` | sender is not a bot |
+    | `[FromPremiumUser]` | sender has Telegram Premium |
+  </Tab>
+
+  <Tab title="Chat">
+    | Attribute | Passes when… |
+    |---|---|
+    | `[ChatType(ChatType.Private)]` | chat is a private conversation |
+    | `[ChatType(ChatType.Group)]` | chat is a group |
+    | `[ChatId(id)]` | message is from a specific chat ID |
+    | `[ChatTitle(title)]` | chat title matches |
+    | `[ChatUsername(username)]` | chat username matches |
+    | `[ChatIsForum]` | chat is a forum |
+    | `[Mentioned]` | message contains a `@mention` |
+    | `[Mentioned("@botname")]` | message mentions a specific handle |
+    | `[HasReply]` | message is a reply to another message |
+    | `[MeReplied]` | message replies to a message sent by this bot |
+  </Tab>
+
+  <Tab title="Command">
+    | Attribute | Passes when… |
+    |---|---|
+    | `[CommandAlias("start")]` | command is `/start` |
+    | `[CommandAlias("settings", "language")]` | command is `/settings language` |
+
+    The leading `/` is optional — `"start"` and `"/start"` are equivalent.
+  </Tab>
+
+  <Tab title="Callback">
+    | Attribute | Passes when… |
+    |---|---|
+    | `[CallbackData("option1")]` | callback data equals `"option1"` |
+    | `[CallbackInlineId(id)]` | callback originates from a specific inline message ID |
+  </Tab>
+
+  <Tab title="State">
+    State filters are covered in detail in [State management](/concepts/state-management).
+
+    | Attribute | Passes when… |
+    |---|---|
+    | `[State<TKey, TValue>(value)]` | resolved state equals `value` |
+    | `[NumericState(n)]` | numeric state equals `n` |
+    | `[StringState("x")]` | string state equals `"x"` |
+  </Tab>
+</Tabs>
+
+## FilterModifier: combining filters
+
+Every filter attribute exposes a `Modifiers` property of type `FilterModifier`.
+
+```csharp
+[Flags]
+public enum FilterModifier
+{
+    None    = 0,   // default AND logic
+    Not     = 1,   // invert this filter
+    OrNext  = 2,   // combine with next filter using OR
+}
+```
+
+Modifiers can be combined with bitwise OR: `Modifiers = FilterModifier.Not | FilterModifier.OrNext`.
+
+### AND logic (default)
+
+All filters must pass:
+
+```csharp
+[MessageHandler]
+[ChatType(ChatType.Private)]
+[TextContains("hello")]
+public class PrivateHelloHandler : MessageHandler { ... }
+// runs only for private messages that contain "hello"
+```
+
+### NOT logic
+
+Invert a single filter:
+
+```csharp
+[MessageHandler]
+[TextStartsWith("/", Modifiers = FilterModifier.Not)]
+public class EchoHandler : MessageHandler { ... }
+// runs for messages that do NOT start with "/"
+```
+
+### OR logic
+
+`OrNext` pairs the attributed filter with the **immediately following** filter using OR. The pair as a whole is then ANDed with the rest:
+
+```csharp
+[MessageHandler]
+[TextContains("bot", Modifiers = FilterModifier.OrNext)]
+[Mentioned]
+public class BotMentionHandler : MessageHandler { ... }
+// runs when message contains "bot" OR the bot is @mentioned
+```
+
+### Combined modifiers
+
+```csharp
+[MessageHandler]
+[TextContains("secret", Modifiers = FilterModifier.Not | FilterModifier.OrNext)]
+[ChatType(ChatType.Private)]
+public class Handler : MessageHandler { ... }
+// runs when (NOT contains "secret") OR (is private chat)
+```
+
+## Custom filters
+
+Inherit from `FilterAnnotation<T>` and implement `CanPass()`. The `context` parameter gives you access to the update payload, bot info, and extra data.
+
+```csharp
+using Telegram.Bot.Types;
+using Telegrator.Attributes;
+using Telegrator.Handlers;
+
+public class AdminOnlyAttribute : FilterAnnotation<Message>
+{
+    private readonly List<long> _adminIds = [];
+
+    public void AddAdmin(long id) => _adminIds.Add(id);
+    public void RemoveAdmin(long id) => _adminIds.Remove(id);
+
+    public override bool CanPass(FilterExecutionContext<Message> context)
+        => _adminIds.Contains(context.Input.From?.Id);
+}
+
+// Apply the custom filter
+[MessageHandler]
+[AdminOnly]
+public class AdminHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Hello, admin!", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+// Register admins before starting the bot
+AdminOnlyAttribute.AddAdmin(123456789);
+bot.StartReceiving();
+```
+
+<Note>
+  `FilterAnnotation<T>` is the attribute base class; the `FilterExecutionContext<T>` gives you `context.Input` (the typed update payload), `context.BotInfo`, and `context.Data` (per-update dictionary for sharing data between filters on the same handler).
+</Note>
+
+### Accessing DI services in filters
+
+When using `Telegrator.Hosting`, filters can resolve services from the DI container through `context.BotInfo`:
+
+```csharp
+public class PremiumUserFilterAttribute : FilterAnnotation<Message>
+{
+    public override bool CanPass(FilterExecutionContext<Message> context)
+    {
+        if (context.BotInfo is not HostedTelegramBotInfo botInfo)
+            return false;
+
+        var dbContext = botInfo.Services.GetRequiredService<ApplicationDbContext>();
+        var user = dbContext.Users
+            .FirstOrDefault(u => u.TelegramId == context.Input.From?.Id);
+
+        return user?.SubscriptionLevel == SubscriptionLevel.Premium;
+    }
+}
+
+[MessageHandler]
+[PremiumUserFilter]
+public class PremiumFeatureHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Welcome to premium features!", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+<Warning>
+  DI service access inside filters is available **only** when using the `Telegrator.Hosting` package. Always check that `context.BotInfo is HostedTelegramBotInfo` before calling `.Services`.
+</Warning>

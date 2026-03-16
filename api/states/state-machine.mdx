@@ -1,0 +1,196 @@
+---
+title: 'State machine'
+description: 'StateMachine<TMachine, TState> and IStateStorage — the core state management infrastructure in Telegrator.'
+---
+
+Telegrator ships with a built-in state machine system. State is stored via `IStateStorage`, resolved by a key derived from the incoming update, and manipulated through a `StateMachine<TMachine, TState>` wrapper.
+
+## `IStateStorage`
+
+All state operations go through `IStateStorage`. You access it inside any handler via the protected `StateStorage` property.
+
+```csharp
+public interface IStateStorage
+{
+    Task SetAsync<T>(string key, T state, CancellationToken cancellationToken = default);
+    Task<T?> GetAsync<T>(string key, CancellationToken cancellationToken = default);
+    Task DeleteAsync(string key, CancellationToken cancellationToken = default);
+}
+```
+
+### `DefaultStateStorage`
+
+The default implementation backed by a `ConcurrentDictionary<string, object>`. It is registered automatically when you set up a `TelegratorClient`.
+
+```csharp
+public class DefaultStateStorage : IStateStorage
+```
+
+<Note>
+  `DefaultStateStorage` is in-memory only. State is lost when the process restarts. For persistent state, replace it with `RedisStateStorage` from the `Telegrator.RedisStateStorage` package or provide your own `IStateStorage` implementation.
+</Note>
+
+To register a custom storage when using `Telegrator.Hosting`:
+
+```csharp
+services.AddStateStorage<RedisStateStorage>();
+```
+
+---
+
+## `StateMachine<TMachine, TState>`
+
+A thin wrapper that binds an `IStateMachine<TState>` implementation to a specific update context and key resolver.
+
+```csharp
+public class StateMachine<TMachine, TState>(
+    IStateStorage stateStorage,
+    Update handlingUpdate)
+    where TMachine : IStateMachine<TState>, new()
+    where TState   : IEquatable<TState>
+```
+
+You rarely construct this class directly. Use the extension methods on `IStateStorage` instead.
+
+### Constructing via `StateStorageExtensions`
+
+```csharp
+// Default enum state machine
+StateMachine<EnumStateMachine<MyEnum>, MyEnum> sm =
+    StateStorage.GetStateMachine<MyEnum>(HandlingUpdate);
+
+// Custom state machine implementation
+StateMachine<MyCustomMachine, MyState> sm =
+    StateStorage.GetStateMachine<MyCustomMachine, MyState>(HandlingUpdate);
+```
+
+---
+
+## Key resolvers
+
+Before calling any operation you must set a key resolver. This determines which storage key is used to look up and persist the state.
+
+| Resolver | Scope | Extension method |
+|----------|-------|------------------|
+| `SenderIdResolver` | Per-user — each sender has independent state | `.BySenderId()` |
+| `ChatIdResolver` | Per-chat — all members share the same state | `.ByChatId()` |
+
+```csharp
+// State is per user
+var sm = StateStorage.GetStateMachine<MyEnum>(HandlingUpdate).BySenderId();
+
+// State is per chat
+var sm = StateStorage.GetStateMachine<MyEnum>(HandlingUpdate).ByChatId();
+```
+
+You can also set the resolver directly:
+
+```csharp
+var sm = StateStorage.GetStateMachine<MyEnum>(HandlingUpdate);
+sm.KeyResolver = new SenderIdResolver();
+```
+
+<Warning>
+  Calling any operation on a `StateMachine` before setting `KeyResolver` throws `InvalidOperationException`.
+</Warning>
+
+---
+
+## Operations
+
+All operations are `async Task` and accept an optional `CancellationToken`.
+
+### `Current()`
+
+Returns the current state value for the resolved key. Returns the default state (first enum value, `default(T)`) when no state has been set.
+
+```csharp
+public async Task<TState?> Current(CancellationToken cancellationToken = default)
+```
+
+```csharp
+MyEnum current = await sm.Current();
+```
+
+---
+
+### `Advance()`
+
+Moves to the next state in the sequence. For `EnumStateMachine<T>` this is the next enum value by declaration order. Has no effect if already at the last value.
+
+```csharp
+public async Task Advance(CancellationToken cancellationToken = default)
+```
+
+```csharp
+await sm.Advance();
+```
+
+---
+
+### `Retreat()`
+
+Moves to the previous state in the sequence. Has no effect if already at the first value.
+
+```csharp
+public async Task Retreat(CancellationToken cancellationToken = default)
+```
+
+```csharp
+await sm.Retreat();
+```
+
+---
+
+### `Reset()`
+
+Resets the state to the initial (default) value. For enums this is the first declared member.
+
+```csharp
+public async Task Reset(CancellationToken cancellationToken = default)
+```
+
+```csharp
+await sm.Reset();
+```
+
+---
+
+## Shared state across handlers
+
+`IStateStorage` is a singleton — every handler that runs in the same process shares the same storage instance. State written by one handler is immediately visible to all other handlers.
+
+`DefaultStateStorage` uses `ConcurrentDictionary` internally, so concurrent reads and writes from multiple handlers are safe. The dictionary operations (`TryGetValue`, `Set`, `TryRemove`) are each atomic, but multi-step sequences (read → modify → write) are not atomic and may require application-level coordination if your bot handles many simultaneous updates from the same user.
+
+---
+
+## `IStateMachine<TState>` interface
+
+You can supply a custom state machine by implementing this interface:
+
+```csharp
+public interface IStateMachine<TState> where TState : IEquatable<TState>
+{
+    Task<TState?> Current(IStateStorage storage, string updateKey, CancellationToken ct = default);
+    Task Advance(IStateStorage storage, string updateKey, CancellationToken ct = default);
+    Task Retreat(IStateStorage storage, string updateKey, CancellationToken ct = default);
+    Task Reset(IStateStorage storage, string updateKey, CancellationToken ct = default);
+}
+```
+
+Then obtain an instance via:
+
+```csharp
+var sm = StateStorage
+    .GetStateMachine<MyCustomMachine, MyState>(HandlingUpdate)
+    .BySenderId();
+```
+
+---
+
+## See also
+
+- [Enum state](/api/states/enum-state)
+- [Numeric state](/api/states/numeric-state)
+- [String state](/api/states/string-state)
+- [State filter attributes](/api/annotations/state-filters)

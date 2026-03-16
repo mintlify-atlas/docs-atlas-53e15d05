@@ -1,0 +1,119 @@
+---
+title: "Branching handlers"
+description: "Define multiple handler entry points in a single class using BranchingMessageHandler and BranchingCommandHandler."
+---
+
+A branching handler is a single class that exposes multiple methods, each acting as an independent handler entry point. Instead of creating a separate class for every filter combination, you group related logic together while each method keeps its own filters.
+
+## BranchingMessageHandler
+
+Inherit from `BranchingMessageHandler` and annotate the class with `[MessageHandler]`. Each public method you add becomes its own handler:
+
+```csharp
+[MessageHandler]
+public class ComplexHandler : BranchingMessageHandler
+{
+    [TextContains("hello")]
+    public async Task<Result> HandleGreeting(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Hello there!");
+        return Ok;
+    }
+
+    [TextContains("help")]
+    public async Task<Result> HandleHelp(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("How can I help you?");
+        return Ok;
+    }
+
+    [FromUser("John")]
+    public async Task<Result> HandleAdmin(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Admin command received!");
+        return Ok;
+    }
+}
+```
+
+Each method is registered as a separate handler during startup. The class-level `[MessageHandler]` applies to all of them, while the method-level attributes add per-method filters on top.
+
+## BranchingCommandHandler
+
+For commands, use `BranchingCommandHandler`. Methods gain access to the `Arguments` and `ArgumentsString` properties inherited from the base class:
+
+```csharp
+[CommandHandler]
+public class SettingsHandler : BranchingCommandHandler
+{
+    [CommandAlias("settings")]
+    public async Task<Result> ShowSettings(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Settings menu:");
+        return Ok;
+    }
+
+    [CommandAlias("settings", "language")]
+    public async Task<Result> SetLanguage(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        var language = Arguments.FirstOrDefault();
+        await Reply($"Language set to: {language}");
+        return Ok;
+    }
+
+    [CommandAlias("settings", "theme")]
+    public async Task<Result> SetTheme(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        var theme = Arguments.FirstOrDefault();
+        await Reply($"Theme set to: {theme}");
+        return Ok;
+    }
+}
+```
+
+<Note>
+`[CommandAlias("settings", "language")]` matches the command `/settings` when the first argument is `language`, i.e. the user sends `/settings language en`. The second string in the attribute is matched against `Arguments[0]`.
+</Note>
+
+## How each method becomes a handler
+
+<Steps>
+  <Step title="Class-level attribute registers the handler type">
+    `[MessageHandler]` or `[CommandHandler]` on the class determines the update type and importance.
+  </Step>
+  <Step title="Method-level attributes add per-entry-point filters">
+    Attributes like `[TextContains]`, `[CommandAlias]`, and `[FromUser]` on individual methods filter which updates reach each method.
+  </Step>
+  <Step title="Framework registers each method separately">
+    At startup, the framework reflects over the class and creates a handler descriptor for each annotated method. Each descriptor is independent in the routing table.
+  </Step>
+  <Step title="Shared instance context">
+    All methods share the same class instance, so you can use inherited helpers like `Reply()`, `Arguments`, and `Input` from any method.
+  </Step>
+</Steps>
+
+## Shared context between methods
+
+Because all methods live in the same class, they share everything the base class provides:
+
+- `Input` — the current `Message` or `CallbackQuery`
+- `Reply(...)` — sends a reply to the original message
+- `Arguments` / `ArgumentsString` (command variants only) — parsed command arguments
+- `CompletedFilters` — the filters that passed for the current invocation
+
+You cannot share mutable instance state between different users' requests because a new class instance is created for each handler invocation.
+
+## When to use branching vs separate classes
+
+<AccordionGroup>
+  <Accordion title="Use a branching handler when...">
+    - Multiple related commands or message patterns share helper logic
+    - You want to keep all `/settings` sub-commands in one file
+    - The methods are closely related and would otherwise cross-reference each other
+  </Accordion>
+  <Accordion title="Use separate handler classes when...">
+    - Each command or pattern is logically independent
+    - A handler is complex enough to deserve its own file
+    - You want the simplest possible handler with minimal dependencies
+  </Accordion>
+</AccordionGroup>

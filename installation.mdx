@@ -1,0 +1,243 @@
+---
+title: "Installation"
+description: "Install Telegrator and its companion packages via NuGet."
+---
+
+## Prerequisites
+
+- **.NET version** — The core `Telegrator` package targets **[.NET Standard 2.1](https://docs.microsoft.com/dotnet/standard/net-standard)**, which is compatible with:
+  - .NET 5, 6, 7, 8, 9, and later
+  - .NET Core 2.0 and later
+  - .NET Framework 4.6.1 and later
+- **Hosting packages** (`Telegrator.Hosting`, `Telegrator.Hosting.Web`) require **.NET Core 10.0 or later**.
+- **A Telegram bot token** — Create a bot via [@BotFather](https://t.me/BotFather) on Telegram and copy the token it issues.
+
+<Warning>
+Never hard-code your bot token in source code. Store it in an environment variable or a secrets manager and read it at runtime.
+</Warning>
+
+## Install the core package
+
+Choose your preferred method:
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator
+```
+
+```bash Package Manager Console
+NuGet\Install-Package Telegrator
+```
+
+```xml PackageReference (.csproj)
+<PackageReference Include="Telegrator" Version="*" />
+```
+
+</CodeGroup>
+
+## Available packages
+
+Telegrator is split into focused packages. Install only what your project needs.
+
+### Telegrator
+
+The core framework. Includes `TelegratorClient`, all handler base classes, filter attributes, state management, and the update router. Required by all other packages.
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator
+```
+
+```bash Package Manager Console
+NuGet\Install-Package Telegrator
+```
+
+```xml .csproj
+<PackageReference Include="Telegrator" Version="*" />
+```
+
+</CodeGroup>
+
+**Compatibility:** .NET Standard 2.1 (.NET 5+, .NET Core 2+, .NET Framework 4.6.1+)
+
+---
+
+### Telegrator.Hosting
+
+Integrates Telegrator with the [.NET Generic Host](https://docs.microsoft.com/dotnet/core/extensions/generic-host). Use this when you want to run your bot as a long-running hosted background service with full dependency injection, `IConfiguration`, and `ILogger` support.
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator.Hosting
+```
+
+```bash Package Manager Console
+NuGet\Install-Package Telegrator.Hosting
+```
+
+```xml .csproj
+<PackageReference Include="Telegrator.Hosting" Version="*" />
+```
+
+</CodeGroup>
+
+**Compatibility:** .NET Core 10.0+
+
+Basic usage:
+
+```csharp
+using Telegrator.Hosting;
+
+var builder = TelegramBotHost.CreateBuilder();
+builder.Handlers.AddHandler<StartHandler>();
+var host = builder.Build();
+await host.StartAsync();
+```
+
+---
+
+### Telegrator.Hosting.Web
+
+Adds webhook support on top of `Telegrator.Hosting`. Hosts your bot inside an ASP.NET Core application and configures a webhook endpoint automatically.
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator.Hosting.Web
+```
+
+```bash Package Manager Console
+NuGet\Install-Package Telegrator.Hosting.Web
+```
+
+```xml .csproj
+<PackageReference Include="Telegrator.Hosting.Web" Version="*" />
+```
+
+</CodeGroup>
+
+**Compatibility:** .NET Core 10.0+
+
+Basic usage:
+
+```csharp
+using Telegrator.Hosting.Web;
+
+var webOptions = new TelegramBotWebOptions();
+var webHost = TelegramBotWebHost.CreateBuilder(webOptions);
+webHost.Handlers.AddHandler<StartHandler>();
+var host = webHost.Build();
+await host.StartAsync();
+```
+
+<Note>
+Webhook hosting requires both `TelegratorOptions` (bot token) and `WebhookerOptions` (webhook URL and settings) to be configured in `appsettings.json`.
+</Note>
+
+---
+
+### Telegrator.RedisStateStorage
+
+Replaces the default in-memory state storage with a Redis-backed implementation. Use this when you need state to persist across bot restarts or across multiple instances.
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator.RedisStateStorage
+```
+
+```bash Package Manager Console
+NuGet\Install-Package Telegrator.RedisStateStorage
+```
+
+```xml .csproj
+<PackageReference Include="Telegrator.RedisStateStorage" Version="*" />
+```
+
+</CodeGroup>
+
+**Compatibility:** .NET Standard 2.1 (.NET 5+, .NET Core 2+, .NET Framework 4.6.1+)
+
+---
+
+### Telegrator.Localized
+
+Adds localization support for bot responses. Lets you serve messages in multiple languages based on user locale.
+
+<CodeGroup>
+
+```bash .NET CLI
+dotnet add package Telegrator.Localized
+```
+
+```bash Package Manager Console
+NuGet\Install-Package Telegrator.Localized
+```
+
+```xml .csproj
+<PackageReference Include="Telegrator.Localized" Version="*" />
+```
+
+</CodeGroup>
+
+**Compatibility:** .NET Standard 2.1 (.NET 5+, .NET Core 2+, .NET Framework 4.6.1+)
+
+---
+
+## Compatibility summary
+
+| Package | .NET Standard 2.1 | .NET Core 10+ |
+| --- | :---: | :---: |
+| `Telegrator` | Yes | Yes |
+| `Telegrator.Hosting` | No | Yes |
+| `Telegrator.Hosting.Web` | No | Yes |
+| `Telegrator.RedisStateStorage` | Yes | Yes |
+| `Telegrator.Localized` | Yes | Yes |
+
+## Getting your bot token
+
+<Steps>
+
+<Step title="Open @BotFather">
+Search for [@BotFather](https://t.me/BotFather) in Telegram and start a conversation.
+</Step>
+
+<Step title="Create a new bot">
+Send `/newbot`. BotFather will ask for a name and a username for your bot.
+</Step>
+
+<Step title="Copy the token">
+BotFather responds with a token in the format `123456789:AABBccdd...`. Copy it — you'll pass it to `TelegratorClient`.
+</Step>
+
+<Step title="Store the token securely">
+Add it as an environment variable or to your secrets manager. In development you can use [.NET user secrets](https://docs.microsoft.com/aspnet/core/security/app-secrets):
+
+```bash
+dotnet user-secrets init
+dotnet user-secrets set "BotToken" "<YOUR_BOT_TOKEN>"
+```
+
+Then read it at runtime:
+
+```csharp
+var token = configuration["BotToken"] ?? throw new InvalidOperationException("BotToken not set.");
+var bot = new TelegratorClient(token);
+```
+</Step>
+
+</Steps>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build your first working bot in under 5 minutes.
+  </Card>
+  <Card title="Introduction" icon="book-open" href="/introduction">
+    Learn the architecture and key concepts behind Telegrator.
+  </Card>
+</CardGroup>

@@ -1,0 +1,122 @@
+---
+title: 'HostedTelegramBotInfo'
+description: 'An ITelegramBotInfo implementation for hosted bots that exposes the DI service provider and application configuration inside handlers and filters.'
+---
+
+## Class declaration
+
+```csharp
+public class HostedTelegramBotInfo(ITelegramBotClient client, IServiceProvider services, IConfiguration configuration)
+    : ITelegramBotInfo
+```
+
+`HostedTelegramBotInfo` is in the `Telegrator.Hosting` namespace. It is registered automatically by the hosting infrastructure when you build a `TelegramBotHost` or `TelegramBotWebHost`. You do not instantiate it manually.
+
+## Properties
+
+<ResponseField name="User" type="User">
+  The `Telegram.Bot.Types.User` record describing the bot account. Fetched from the Telegram API via `GetMe()` during host construction.
+</ResponseField>
+
+<ResponseField name="Services" type="IServiceProvider">
+  The host's dependency injection container. Use this to resolve any service registered in `builder.Services` from within a filter or processor.
+</ResponseField>
+
+<ResponseField name="Configuration" type="IConfiguration">
+  The host's configuration root. Provides access to `appsettings.json`, environment variables, and any other configuration sources registered on the builder.
+</ResponseField>
+
+## Accessing it inside a handler
+
+The bot info is available through the handler container's `BotInfo` property. Cast it to `HostedTelegramBotInfo` to reach `Services` and `Configuration`:
+
+```csharp
+if (container.BotInfo is HostedTelegramBotInfo hostedInfo)
+{
+    var myService = hostedInfo.Services.GetRequiredService<IMyService>();
+    var apiKey = hostedInfo.Configuration["Telegram:ApiKey"];
+}
+```
+
+## Resolving services
+
+Use the standard `Microsoft.Extensions.DependencyInjection` extension methods on `Services`:
+
+```csharp
+// Resolve a required service (throws if not registered)
+var db = hostedInfo.Services.GetRequiredService<IDatabase>();
+
+// Resolve an optional service (returns null if not registered)
+var cache = hostedInfo.Services.GetService<ICache>();
+
+// Create a scoped lifetime scope
+using var scope = hostedInfo.Services.CreateScope();
+var scopedRepo = scope.ServiceProvider.GetRequiredService<IRepository>();
+```
+
+## Resolving configuration
+
+```csharp
+var hostedInfo = container.BotInfo as HostedTelegramBotInfo;
+if (hostedInfo is not null)
+{
+    // Read a single value
+    string token = hostedInfo.Configuration["Telegram:BotToken"]!;
+
+    // Bind a section to a typed options class
+    var rateLimitOptions = hostedInfo.Configuration
+        .GetSection("RateLimit")
+        .Get<RateLimitOptions>();
+}
+```
+
+## Complete DI-integrated filter example
+
+The following filter uses `HostedTelegramBotInfo` to resolve a custom authorization service from DI and block unauthorized users before the handler runs:
+
+```csharp
+public class AuthorizationPreProcessor : IPreProcessor
+{
+    public async Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        if (container.BotInfo is not HostedTelegramBotInfo hostedInfo)
+            return Result.Fault();
+
+        // Resolve the authorization service from DI
+        var authService = hostedInfo.Services
+            .GetRequiredService<IAuthorizationService>();
+
+        long userId = container.Update.Message?.From?.Id
+            ?? container.Update.CallbackQuery?.From.Id
+            ?? 0;
+
+        bool isAuthorized = await authService.IsAuthorizedAsync(
+            userId, cancellationToken);
+
+        return isAuthorized ? Result.Ok() : Result.Fault();
+    }
+}
+
+[BeforeExecution<AuthorizationPreProcessor>]
+public class ProtectedHandler : MessageHandler
+{
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            "Access granted.");
+    }
+}
+```
+
+<Note>
+  `Services` exposes the root service provider. For services registered with scoped lifetime, create an explicit scope with `Services.CreateScope()` to avoid captive-dependency issues.
+</Note>
+
+## See also
+
+- [TelegramBotHost](/api/hosting/telegram-bot-host)
+- [TelegramBotWebHost](/api/hosting/telegram-bot-web-host)
+- [IPreProcessor](/api/aspects/ipreprocessor)

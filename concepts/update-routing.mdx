@@ -1,0 +1,167 @@
+---
+title: "Update routing"
+description: "How UpdateRouter receives, filters, prioritizes, and dispatches incoming Telegram updates to handlers."
+keywords: ["UpdateRouter", "routing", "TelegratorOptions", "concurrency", "awaiting", "error handling"]
+---
+
+The `UpdateRouter` is the central dispatcher in Telegrator. Every update that arrives from Telegram — whether via long-polling or webhook — passes through it before reaching any handler.
+
+## Processing pipeline
+
+<Steps>
+  <Step title="Reception">
+    The `UpdateRouter.HandleUpdateAsync()` method is called by the Telegram.Bot polling or webhook infrastructure with the raw `Update` object.
+
+    To avoid blocking the receiver, actual processing is delegated immediately to `HandleUpdateAsyncInternal` as a fire-and-forget `Task`.
+  </Step>
+
+  <Step title="Awaiting handler check">
+    The router first queries the `AwaitingProvider` — a separate pool of temporary handlers registered by `container.AwaitMessage()` calls. If `ExclusiveAwaitingHandlerRouting` is `true` and an awaiting handler claims the update, regular handler routing is skipped entirely.
+  </Step>
+
+  <Step title="Filtering">
+    For each registered handler descriptor, `DescribeHandler()` constructs a `FilterExecutionContext` and runs the handler's full filter chain. Handlers that fail any filter (without a rescuing `OrNext` pair) are discarded.
+  </Step>
+
+  <Step title="Selection">
+    Passing descriptors are yielded in the order produced by `DescribeDescriptors()`, which iterates the descriptor list in **reverse registration order**. This means the most recently registered handler runs first within the same priority bucket.
+  </Step>
+
+  <Step title="Prioritization">
+    The descriptor list is maintained pre-sorted by `(Importance DESC, Priority DESC)`, so higher-importance types (e.g., `CommandHandler` before `MessageHandler`) are always ahead of lower-importance types.
+  </Step>
+
+  <Step title="Execution">
+    Each passing handler is enqueued into the `UpdateHandlersPool`. The pool manages a `Channel<DescribedHandlerDescriptor>` and an optional `SemaphoreSlim` to cap parallelism. Each handler runs on the thread pool via `ProcessHandler()`.
+
+    After each handler executes, the router checks `Result.RouteNext`. If `false`, routing stops and no further handlers are evaluated for that update.
+  </Step>
+</Steps>
+
+## Router configuration
+
+Pass a `TelegratorOptions` instance when constructing the client:
+
+```csharp
+var options = new TelegratorOptions
+{
+    MaximumParallelWorkingHandlers = 10,
+    ExclusiveAwaitingHandlerRouting = true,
+    ExceptIntersectingCommandAliases = true
+};
+
+var bot = new TelegratorClient("<BOT_TOKEN>", options);
+```
+
+<AccordionGroup>
+  <Accordion title="MaximumParallelWorkingHandlers">
+    **Type:** `int?` — default `null` (unlimited)
+
+    Sets the maximum number of handlers that may execute concurrently. When the limit is reached, new handlers wait in the channel until a slot is freed.
+
+    ```csharp
+    // Allow at most 5 handlers to run simultaneously
+    MaximumParallelWorkingHandlers = 5
+    ```
+  </Accordion>
+
+  <Accordion title="ExclusiveAwaitingHandlerRouting">
+    **Type:** `bool` — default `false`
+
+    When `true`, if an awaiting handler (registered via `AwaitMessage()`) claims an update, regular handlers are **not** invoked for that update. Use this to prevent ordinary message handlers from firing while a command handler is awaiting a follow-up reply.
+
+    ```csharp
+    ExclusiveAwaitingHandlerRouting = true
+    ```
+  </Accordion>
+
+  <Accordion title="ExceptIntersectingCommandAliases">
+    **Type:** `bool` — default `true`
+
+    When `true`, the router enforces that overlapping `CommandAlias` registrations do not cause duplicate handler executions for the same command. Leave this enabled unless you intentionally want multiple handlers to share the same alias.
+  </Accordion>
+
+  <Accordion title="RetryThreshold / RetryCount">
+    **Types:** `int` — defaults `60` / `3`
+
+    Controls automatic retry behaviour when Telegram API calls fail transiently.
+  </Accordion>
+
+  <Accordion title="GlobalCancellationToken">
+    **Type:** `CancellationToken` — default `default`
+
+    A token that cancels all ongoing routing and pool processing. Useful for graceful shutdown.
+  </Accordion>
+</AccordionGroup>
+
+## Error handling
+
+The router has two layers of error handling:
+
+### Global exception handler
+
+Assign an `IRouterExceptionHandler` (or the convenience `DefaultRouterExceptionHandler`) to `UpdateRouter.ExceptionHandler`:
+
+```csharp
+bot.Router.ExceptionHandler = new DefaultRouterExceptionHandler(
+    (client, exception, source, ct) =>
+    {
+        Console.Error.WriteLine(
+            $"[{source}] {exception.GetType().Name}: {exception.Message}");
+    });
+```
+
+The `RouterExceptionHandler` delegate signature:
+
+```csharp
+public delegate void RouterExceptionHandler(
+    ITelegramBotClient botClient,
+    Exception exception,
+    HandleErrorSource source,
+    CancellationToken cancellationToken);
+```
+
+### Per-handler errors
+
+If a handler's `Execute` method throws, the `UpdateHandlersPool.ProcessHandler` catches the exception, logs it, and calls `handlerInfo.ReportResult(null)` so the router can continue. Other handlers queued for the same update are **not** affected.
+
+`OperationCanceledException` is caught separately and silently discarded so cancellation does not produce spurious error logs.
+
+## Awaiting mechanism
+
+Handlers can suspend their own execution and wait for the **next** update from a specific user, without registering a new handler class:
+
+```csharp
+[CommandHandler]
+[CommandAlias("ask")]
+public class AskHandler : CommandHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("What is your name?");
+
+        // Pause and wait for the next message from the same sender
+        Message nextMessage = await container
+            .AwaitMessage()
+            .BySenderId(cancellation);
+
+        await Reply($"Hello, {nextMessage.Text}!");
+        return Ok;
+    }
+}
+```
+
+`AwaitMessage()` returns an `AwaiterHandlerBuilder<Message>`. Calling `.BySenderId()` registers a temporary awaiting handler keyed on the sender's ID, suspends until that user sends a message, then returns the `Message` object.
+
+<Tip>
+  Set `ExclusiveAwaitingHandlerRouting = true` when using the awaiting mechanism to prevent other message handlers from firing on the awaited reply.
+</Tip>
+
+## Performance considerations
+
+- **Channel-based queue:** The `UpdateHandlersPool` uses `System.Threading.Channels` with a single reader/writer for lock-free throughput.
+- **Thread pool execution:** Each handler runs as an independent `Task` on the thread pool, so slow handlers do not block the receiver loop.
+- **Concurrency cap:** `MaximumParallelWorkingHandlers` (backed by `SemaphoreSlim`) prevents unbounded memory growth under high load.
+- **Early exit:** Once a handler returns `Result` with `RouteNext = false`, the router stops evaluating remaining handlers for that update, reducing wasted work.

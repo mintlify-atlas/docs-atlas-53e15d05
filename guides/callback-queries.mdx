@@ -1,0 +1,154 @@
+---
+title: "Callback queries"
+description: "Handle inline keyboard button clicks with CallbackQueryHandler."
+---
+
+Callback queries are sent by Telegram when a user taps a button on an inline keyboard. Unlike regular messages, they do not appear in the chat — instead, they carry a `data` string you defined when building the keyboard, along with a reference to the original message.
+
+## CallbackQueryHandler base class
+
+To handle callback queries, inherit from `CallbackQueryHandler` and decorate the class with `[CallbackQueryHandler]`:
+
+```csharp
+[CallbackQueryHandler]
+public class MyCallbackHandler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<CallbackQuery> container, CancellationToken cancellation)
+    {
+        await Answer("Button clicked!");
+        return Ok;
+    }
+}
+```
+
+The base class provides three methods you will use in almost every callback handler:
+
+| Method | Description |
+|---|---|
+| `Answer(text, showAlert)` | Acknowledges the callback query. Telegram requires this within a few seconds or the button shows a loading spinner indefinitely. |
+| `EditMessage(text)` | Replaces the text of the message that contained the keyboard. |
+| `Responce(text)` | Sends a new message to the chat (does not edit the original). |
+
+## [CallbackData] attribute
+
+Use `[CallbackData("value")]` to route a specific `data` string to a handler:
+
+```csharp
+[CallbackQueryHandler]
+[CallbackData("option1")]
+public class Option1Handler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<CallbackQuery> container, CancellationToken cancellation)
+    {
+        await Answer("You selected Option 1!", cancellationToken: cancellation);
+        await EditMessage("You selected Option 1!");
+        return Ok;
+    }
+}
+```
+
+`CallbackData` performs an exact match against the `CallbackQuery.Data` field.
+
+## Prefix-based matching with [TextStartsWith]
+
+For dynamic callback data (e.g. `"item_42"`, `"page_3"`), use `[TextStartsWith]` instead of `[CallbackData]`:
+
+```csharp
+[CallbackQueryHandler]
+[TextStartsWith("action_")]
+public class ActionHandler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<CallbackQuery> container, CancellationToken cancellation)
+    {
+        // Input.Data contains the full callback data string
+        await Answer("Action completed!", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+## Full example: menu with inline keyboard
+
+The following example shows the complete flow: a command handler builds an inline keyboard, and separate callback handlers respond to each button.
+
+```csharp
+// Step 1: send a message with an inline keyboard
+[CommandHandler]
+[CommandAlias("menu")]
+public class MenuHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        var keyboard = new InlineKeyboardMarkup(new[]
+        {
+            InlineKeyboardButton.WithCallbackData("Option 1", "option1"),
+            InlineKeyboardButton.WithCallbackData("Option 2", "option2")
+        });
+
+        await Reply("Choose an option:", replyMarkup: keyboard, cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+// Step 2: handle each button click
+[CallbackQueryHandler]
+[CallbackData("option1")]
+public class Option1Handler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<CallbackQuery> container, CancellationToken cancellation)
+    {
+        await Answer("You selected Option 1!", cancellationToken: cancellation);
+        await EditMessage("You selected Option 1!");
+        return Ok;
+    }
+}
+
+[CallbackQueryHandler]
+[CallbackData("option2")]
+public class Option2Handler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<CallbackQuery> container, CancellationToken cancellation)
+    {
+        await Answer("You selected Option 2!", cancellationToken: cancellation);
+        await EditMessage("You selected Option 2!");
+        return Ok;
+    }
+}
+```
+
+<Steps>
+  <Step title="User sends /menu">
+    `MenuHandler` executes, sends the message with the inline keyboard attached.
+  </Step>
+  <Step title="User taps a button">
+    Telegram sends a `CallbackQuery` update with `Data` set to `"option1"` or `"option2"`.
+  </Step>
+  <Step title="Matching handler runs">
+    The `[CallbackData]` filter routes the update to the correct handler. `Answer()` clears the loading indicator; `EditMessage()` updates the original message text.
+  </Step>
+</Steps>
+
+## Answering callback queries
+
+Always call `Answer()` (or `AnswerCallbackQuery()` on the container) inside a callback handler. If you do not, Telegram keeps the button in a loading state for several seconds before timing out.
+
+```csharp
+// Minimal answer — clears the spinner silently
+await Answer(cancellationToken: cancellation);
+
+// Toast notification visible to the user
+await Answer("Done!", cancellationToken: cancellation);
+
+// Alert popup (modal dialog)
+await Answer("Are you sure?", showAlert: true, cancellationToken: cancellation);
+```
+
+## The TypeData property
+
+`CallbackQueryHandler` exposes a `TypeData` property that returns the most relevant data field for the callback query:
+
+- `CallbackQuery.Data` when set (most common)
+- `CallbackQuery.ChatInstance` for game callbacks
+- `CallbackQuery.GameShortName` for game short name callbacks
+
+For the vast majority of inline keyboard use cases, `TypeData` equals `Input.Data`.

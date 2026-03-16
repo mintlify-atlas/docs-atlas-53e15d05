@@ -1,0 +1,282 @@
+---
+title: "State management"
+description: "Built-in state tracking for multi-step conversations without external storage or explicit state machines."
+keywords: ["state", "StateStorage", "EnumStateMachine", "NumericState", "StringState", "wizard", "conversation"]
+---
+
+Telegrators state management lets you build multi-step conversations — wizards, quizzes, registration flows — by associating a keyed value with each user or chat. No external database or hand-rolled state machine is required.
+
+<Note>
+  State keys and values are **shared across every handler** in the project. A state set by one handler is visible to all others that resolve the same key.
+</Note>
+
+## The three state types
+
+<CardGroup cols={3}>
+  <Card title="Enum state" icon="list">
+    An enum whose first value must equal `SpecialState.NoState`. The state machine navigates through the enum values in declaration order.
+  </Card>
+  <Card title="Numeric state" icon="hash">
+    An integer counter. `SpecialState.NoState` (which equals `0`) represents "no active state".
+  </Card>
+  <Card title="String state" icon="type">
+    An arbitrary string. Useful when step names are meaningful or dynamic.
+  </Card>
+</CardGroup>
+
+## Defining an enum state
+
+Declare an enum where the first value is assigned `SpecialState.NoState` to represent the idle state:
+
+```csharp
+public enum QuizState
+{
+    Start = SpecialState.NoState,
+    Q1,
+    Q2
+}
+```
+
+The `EnumStateMachine<TEnum>` uses `Enum.GetValues()` to build the ordered list of states, so declaration order is the navigation order.
+
+## Filtering by state
+
+Apply a state filter attribute to a handler class so that it only executes when the user (or chat) is in a specific state.
+
+<Tabs>
+  <Tab title="Enum state">
+    ```csharp
+    [MessageHandler]
+    [State<QuizState>(QuizState.Q1)]
+    public class Q1Handler : MessageHandler { ... }
+    ```
+  </Tab>
+
+  <Tab title="Numeric state">
+    ```csharp
+    [MessageHandler]
+    [NumericState(1)]
+    public class StepOneHandler : MessageHandler { ... }
+    ```
+
+    Use `SpecialState.NoState` (= `0`) to match users with no active state:
+
+    ```csharp
+    [CommandHandler]
+    [NumericState(SpecialState.NoState)]
+    public class StartWizardHandler : CommandHandler { ... }
+    ```
+  </Tab>
+
+  <Tab title="String state">
+    ```csharp
+    [MessageHandler]
+    [StringState("waiting_name")]
+    public class WaitingNameHandler : MessageHandler { ... }
+    ```
+  </Tab>
+</Tabs>
+
+## State machine operations
+
+Inside a handler, obtain a state machine via `StateStorage.GetStateMachine<TEnum>()`, then choose a key resolver before calling any operation:
+
+```csharp
+// Advance the enum state for the message sender
+StateStorage.GetStateMachine<QuizState>().BySenderId().Advance();
+
+// Get the current state
+var current = await StateStorage.GetStateMachine<QuizState>().BySenderId().Current();
+
+// Go back one step
+StateStorage.GetStateMachine<QuizState>().BySenderId().Retreat();
+
+// Reset to the first (NoState) value
+StateStorage.GetStateMachine<QuizState>().BySenderId().Reset();
+```
+
+| Method | Description |
+|---|---|
+| `Current()` | Returns the current state value for the resolved key |
+| `Advance()` | Moves to the next value in the enum/counter |
+| `Retreat()` | Moves to the previous value in the enum/counter |
+| `Reset()` | Returns to the first (default) value |
+
+## Key resolvers
+
+A key resolver determines **whose** state is read or written.
+
+| Resolver | Resolves to |
+|---|---|
+| `.BySenderId()` | The `From.Id` of the update sender — typical for per-user conversations |
+| `.ByChatId()` | The `Chat.Id` of the update — for per-chat state shared between all members |
+
+```csharp
+// Per-user state
+StateStorage.GetStateMachine<QuizState>().BySenderId().Advance();
+
+// Per-chat state
+StateStorage.GetStateMachine<QuizState>().ByChatId().Advance();
+```
+
+## Creating and deleting state
+
+For numeric and string states, use extension methods on `IHandlerContainer` to explicitly create or delete a state entry:
+
+```csharp
+// Numeric state
+container.CreateNumericState();    // initialize state entry at 0
+container.ForwardNumericState();   // increment by 1
+container.DeleteNumericState();    // remove the state entry
+
+// String state
+container.CreateStringState("waiting_name");
+container.DeleteStringState();
+```
+
+<Note>
+  `ForwardNumericState()` automatically creates the state entry if none exists, but calling `CreateNumericState()` explicitly is recommended for clarity.
+</Note>
+
+## Complete example: quiz flow
+
+The following three handlers form a two-question quiz using enum state:
+
+```csharp
+public enum QuizState
+{
+    Start = SpecialState.NoState,
+    Q1,
+    Q2
+}
+
+// Step 0 → Start the quiz
+[CommandHandler]
+[CommandAlias("quiz")]
+[State<QuizState>(QuizState.Start)]
+public class StartQuizHandler : CommandHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        StateStorage.GetStateMachine<QuizState>().BySenderId().Advance();
+        await Reply(
+            "Quiz started! Q1: What is the capital of France?",
+            cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+// Step 1 → Answer Q1
+[MessageHandler]
+[State<QuizState>(QuizState.Q1)]
+public class Q1Handler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        if (Input.Text?.Trim().Equals(
+                "Paris",
+                StringComparison.InvariantCultureIgnoreCase) == true)
+            await Reply("Correct!", cancellationToken: cancellation);
+        else
+            await Reply(
+                "Incorrect. The answer is Paris.",
+                cancellationToken: cancellation);
+
+        StateStorage.GetStateMachine<QuizState>().BySenderId().Advance();
+        await Reply("Q2: What is 2 + 2?", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+// Step 2 → Answer Q2
+[MessageHandler]
+[State<QuizState>(QuizState.Q2)]
+public class Q2Handler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        if (Input.Text?.Trim() == "4")
+            await Reply("Correct! Quiz complete.", cancellationToken: cancellation);
+        else
+            await Reply(
+                "Incorrect. The answer is 4.",
+                cancellationToken: cancellation);
+
+        StateStorage.GetStateMachine<QuizState>().BySenderId().Reset();
+        return Ok;
+    }
+}
+```
+
+## Numeric state wizard example
+
+The same flow using numeric states:
+
+```csharp
+[CommandHandler]
+[CommandAlias("wizard")]
+[NumericState(SpecialState.NoState)]
+public class StartWizardHandler : CommandHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        container.CreateNumericState();
+        container.ForwardNumericState(); // state → 1
+        await Reply("What is your name?", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+[MessageHandler]
+[NumericState(1)]
+public class NameHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        container.ForwardNumericState(); // state → 2
+        await Reply(
+            $"Nice to meet you, {Input.Text}! How old are you?",
+            cancellationToken: cancellation);
+        return Ok;
+    }
+}
+
+[MessageHandler]
+[NumericState(2)]
+public class AgeHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        if (int.TryParse(Input.Text, out int age))
+        {
+            await Reply(
+                $"Thank you! You are {age} years old. Wizard complete!",
+                cancellationToken: cancellation);
+            container.DeleteNumericState(); // state removed
+        }
+        else
+        {
+            await Reply(
+                "Please enter a valid age (number).",
+                cancellationToken: cancellation);
+        }
+        return Ok;
+    }
+}
+```
+
+## Default storage
+
+Out of the box, Telegrator uses `DefaultStateStorage` — a `ConcurrentDictionary<string, object>` held in memory. State is **not persisted** across bot restarts. To persist state, implement `IStateStorage` and register your custom implementation when building the bot.

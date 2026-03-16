@@ -1,0 +1,262 @@
+---
+title: "Telegrator.Hosting"
+description: "Integrate Telegrator bots with the .NET Generic Host for DI, configuration, logging, and lifecycle management."
+---
+
+`Telegrator.Hosting` extends the core `Telegrator` package with full integration into `Microsoft.Extensions.Hosting`. It gives your bot access to dependency injection, `appsettings.json` configuration, structured logging, and graceful startup/shutdown — everything you need for a production-grade application.
+
+## Installation
+
+```shell
+dotnet add package Telegrator.Hosting
+```
+
+**Requirements:** .NET 10.0 or later.
+
+---
+
+## What it adds over the core package
+
+<CardGroup cols={2}>
+  <Card title="Dependency injection" icon="syringe">
+    Handlers receive constructor-injected services from the DI container automatically.
+  </Card>
+  <Card title="Configuration binding" icon="gear">
+    Bot token and options are read from `appsettings.json` or environment variables.
+  </Card>
+  <Card title="Lifecycle management" icon="rotate">
+    Graceful startup and shutdown with configurable `ShutdownTimeout`.
+  </Card>
+  <Card title="DI-aware filters" icon="filter">
+    Custom filters can resolve services and read configuration via `HostedTelegramBotInfo`.
+  </Card>
+</CardGroup>
+
+---
+
+## TelegramBotHost.CreateBuilder()
+
+`TelegramBotHost.CreateBuilder()` is the entry point for standalone bot applications. It wraps `HostApplicationBuilder` and returns a `TelegramBotHostBuilder` preconfigured with long-polling update receiving.
+
+```csharp
+using Telegrator.Hosting;
+
+TelegramBotHostBuilder builder = TelegramBotHost.CreateBuilder(new HostApplicationBuilderSettings()
+{
+    Args = args,
+    ApplicationName = "MyBot",
+});
+
+// Register handlers
+builder.Handlers.CollectHandlersAssemblyWide();
+
+// Register services
+builder.Services.AddSingleton<IMyService, MyService>();
+
+// Build and run
+TelegramBotHost telegramBot = builder.Build();
+telegramBot.SetBotCommands();
+telegramBot.Run();
+```
+
+### Builder variants
+
+| Method | Description |
+|---|---|
+| `TelegramBotHost.CreateBuilder()` | Default builder with standard services and long-polling. |
+| `TelegramBotHost.CreateBuilder(HostApplicationBuilderSettings)` | Builder with custom settings (app name, args, etc.). |
+| `TelegramBotHost.CreateEmptyBuilder()` | Empty builder — no default services or update receiving. |
+
+---
+
+## ITelegramBotHostBuilder
+
+`TelegramBotHostBuilder` implements `ITelegramBotHostBuilder`, which surfaces all the standard .NET host builder properties:
+
+| Property | Type | Description |
+|---|---|---|
+| `Handlers` | `IHandlersCollection` | Register bot handlers. |
+| `Services` | `IServiceCollection` | Register application services. |
+| `Configuration` | `IConfigurationManager` | Access and add configuration sources. |
+| `Logging` | `ILoggingBuilder` | Configure logging providers. |
+| `Environment` | `IHostEnvironment` | Access environment name and content root. |
+| `Metrics` | `IMetricsBuilder` | Configure metrics. |
+
+---
+
+## Running as a background service
+
+If you want to embed the bot into an existing `IHost` (for example, alongside other background services), use the extension methods instead of `TelegramBotHost` directly:
+
+```csharp
+using Telegrator.Hosting;
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings()
+{
+    Args = args,
+    ApplicationName = "Host example",
+});
+
+// Add Telegrator to the existing host
+builder.AddTelegrator();
+
+// Register handlers
+builder.Handlers.CollectHandlersAssemblyWide();
+
+// Build, configure, and run
+builder.Build()
+    .UseTelegrator()
+    .SetBotCommands()
+    .Run();
+```
+
+This lets you run the bot alongside ASP.NET Core, worker services, or any other hosted components.
+
+---
+
+## Configuration (appsettings.json)
+
+```json
+{
+  "TelegratorOptions": {
+    "Token": "YOUR_BOT_TOKEN",
+    "ExceptIntersectingCommandAliases": true
+  },
+
+  "HostOptions": {
+    "ShutdownTimeout": 10,
+    "BackgroundServiceExceptionBehavior": "StopHost"
+  },
+
+  "ReceiverOptions": {
+    "DropPendingUpdates": true,
+    "Limit": 10
+  }
+}
+```
+
+| Section | Description |
+|---|---|
+| `TelegratorOptions` | Bot token and routing options. |
+| `HostOptions` | Shutdown timeout and exception behavior. |
+| `ReceiverOptions` | Long-polling configuration (pending updates, batch size). |
+
+---
+
+## HostedTelegramBotInfo
+
+`HostedTelegramBotInfo` is the hosted counterpart to `ITelegramBotInfo`. It carries `IServiceProvider` and `IConfiguration` alongside the bot's `User` details, making them available to custom filters at evaluation time.
+
+```csharp
+public class HostedTelegramBotInfo(ITelegramBotClient client, IServiceProvider services, IConfiguration configuration)
+    : ITelegramBotInfo
+{
+    public User User { get; } = client.GetMe().Result;
+    public IServiceProvider Services { get; } = services;
+    public IConfiguration Configuration { get; } = configuration;
+}
+```
+
+### Accessing services in filters
+
+Cast `context.BotInfo` to `HostedTelegramBotInfo` inside any `FilterAnnotation<T>.CanPass()` implementation:
+
+```csharp
+public class DatabaseUserFilterAttribute : FilterAnnotation<Message>
+{
+    public override bool CanPass(FilterExecutionContext<Message> context)
+    {
+        if (context.BotInfo is not HostedTelegramBotInfo botInfo)
+            return false;
+
+        using var scope = botInfo.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<UsersDbContext>();
+
+        var user = dbContext.Users.FirstOrDefault(u => u.TelegramId == context.Input.From?.Id);
+        return user?.IsActive == true;
+    }
+}
+```
+
+<Warning>
+This feature is only available when using `Telegrator.Hosting`. Core `TelegratorClient` does not populate `HostedTelegramBotInfo`.
+</Warning>
+
+---
+
+## Dependency injection in handlers
+
+When the bot is hosted, Telegrator creates handler instances through the DI container. Declare dependencies in the constructor:
+
+```csharp
+[MessageHandler]
+public class MyHandler : MessageHandler
+{
+    private readonly IMyService _myService;
+    private readonly ILogger<MyHandler> _logger;
+
+    public MyHandler(IMyService myService, ILogger<MyHandler> logger)
+    {
+        _myService = myService;
+        _logger = logger;
+    }
+
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        _logger.LogInformation("MyHandler executed!");
+        var result = _myService.DoSomething();
+        await Reply(result);
+        return Ok;
+    }
+}
+```
+
+---
+
+## Complete example
+
+The following example shows a bot with DI, a configuration-driven filter, and assembly-wide handler discovery:
+
+```csharp
+using Telegrator.Hosting;
+
+// Program.cs
+var builder = TelegramBotHost.CreateBuilder(new HostApplicationBuilderSettings { Args = args });
+
+// Services
+builder.Services.AddSingleton<IUserRepository, UserRepository>();
+builder.Services.AddDbContext<AppDbContext>(opts =>
+    opts.UseSqlite(builder.Configuration.GetConnectionString("Default")));
+
+// Discover all handlers in this assembly
+builder.Handlers.CollectHandlersAssemblyWide();
+
+var host = builder.Build();
+host.SetBotCommands();
+host.Run();
+```
+
+```csharp
+// Handlers/StartHandler.cs
+using Telegrator.Annotations;
+using Telegrator.Handlers;
+
+[CommandHandler]
+[CommandAlias("start")]
+public class StartHandler : CommandHandler
+{
+    private readonly IUserRepository _users;
+
+    public StartHandler(IUserRepository users)
+    {
+        _users = users;
+    }
+
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await _users.EnsureExistsAsync(container.Input.From!.Id, cancellation);
+        await Reply("Welcome! You are now registered.", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```

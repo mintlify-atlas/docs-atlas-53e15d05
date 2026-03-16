@@ -1,0 +1,256 @@
+---
+title: 'Message filter attributes'
+description: 'Attributes for filtering message-based Telegram updates by type, content, entities, and message flags.'
+---
+
+Message filter attributes narrow which updates a handler receives. They all derive from `MessageFilterAttribute`, which accepts messages, edited messages, channel posts, edited channel posts, business messages, and edited business messages.
+
+## Base class
+
+### `MessageFilterAttribute`
+
+Abstract base for all message-scoped filter attributes. You do not apply this class directly — use one of the concrete attributes below.
+
+```csharp
+public abstract class MessageFilterAttribute(params IFilter<Message>[] filters)
+    : UpdateFilterAttribute<Message>(filters)
+```
+
+**`AllowedTypes`** — `UpdateType.Message`, `UpdateType.EditedMessage`, `UpdateType.ChannelPost`, `UpdateType.EditedChannelPost`, `UpdateType.BusinessMessage`, `UpdateType.EditedBusinessMessage`
+
+**`GetFilterringTarget(Update update)`** — Extracts the `Message` from any of the supported update types.
+
+## Filter modifiers
+
+Every attribute that inherits `UpdateFilterAttribute<T>` supports the `Modifiers` property from `FilterModifier`:
+
+| Value | Effect |
+|-------|--------|
+| `FilterModifier.None` | Default — filter must pass |
+| `FilterModifier.Not` | Inverts the filter result |
+| `FilterModifier.OrNext` | This filter **or** the next one must pass |
+
+```csharp
+[MessageHandler]
+[TextContains("hello", Modifiers = FilterModifier.Not)]  // text must NOT contain "hello"
+public class MyHandler : MessageHandler { ... }
+```
+
+## Concrete attributes
+
+### `MessageRegexAttribute`
+
+Filters messages whose text matches a regular expression.
+
+```csharp
+public class MessageRegexAttribute : MessageFilterAttribute
+```
+
+<ParamField path="pattern" type="string" required>
+  The regular expression pattern to match against the message text.
+</ParamField>
+
+<ParamField path="regexOptions" type="RegexOptions" default="default">
+  Options to control regex behaviour, e.g. `RegexOptions.IgnoreCase`.
+</ParamField>
+
+Alternatively, you can pass a pre-compiled `Regex` object:
+
+```csharp
+public MessageRegexAttribute(Regex regex)
+```
+
+**Example**
+
+```csharp
+[MessageHandler]
+[MessageRegex(@"order#\d+", RegexOptions.IgnoreCase)]
+public class OrderHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Order found!");
+    }
+}
+```
+
+---
+
+### `DiceThrowedAttribute`
+
+Filters messages that contain a Telegram dice throw with a specific result value.
+
+```csharp
+public class DiceThrowedAttribute : MessageFilterAttribute
+```
+
+<ParamField path="value" type="int" required>
+  The dice value to match (e.g. `6` for a natural six).
+</ParamField>
+
+<ParamField path="diceType" type="DiceType">
+  The type of dice emoji. When omitted, any dice type matches.
+  Available values: `Dice`, `Darts`, `Bowling`, `Basketball`, `Football`, `Casino`.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[DiceThrowed(DiceType.Dice, 6)]
+public class NaturalSixHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("You rolled a six!");
+    }
+}
+```
+
+---
+
+### `IsAutomaticFormwardMessageAttribute`
+
+Filters messages that were automatically forwarded (e.g. channel posts forwarded to a linked group).
+
+```csharp
+public class IsAutomaticFormwardMessageAttribute() : MessageFilterAttribute(...)
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[IsAutomaticFormwardMessage]
+public class AutoForwardHandler : MessageHandler { ... }
+```
+
+---
+
+### `IsFromOfflineMessageAttribute`
+
+Filters messages that were sent while the user was offline.
+
+```csharp
+public class IsFromOfflineMessageAttribute() : MessageFilterAttribute(...)
+```
+
+No parameters.
+
+---
+
+### `IsServiceMessageMessageAttribute`
+
+Filters service messages such as "user joined", "user left", pinned messages, and other chat events.
+
+```csharp
+public class IsServiceMessageMessageAttribute() : MessageFilterAttribute(...)
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[IsServiceMessageMessage]
+public class ServiceMessageHandler : MessageHandler { ... }
+```
+
+---
+
+### `IsTopicMessageMessageAttribute`
+
+Filters messages that are topic messages in a forum chat.
+
+```csharp
+public class IsTopicMessageMessageAttribute() : MessageFilterAttribute(...)
+```
+
+No parameters.
+
+---
+
+### `MessageHasEntityAttribute`
+
+Filters messages that contain a specific `MessageEntity` type — such as mentions, URLs, bold text, bot commands, and so on.
+
+```csharp
+public class MessageHasEntityAttribute : MessageFilterAttribute
+```
+
+Four constructor overloads are available:
+
+#### Match by entity type only
+
+<ParamField path="type" type="MessageEntityType" required>
+  The entity type to match, e.g. `MessageEntityType.Mention`, `MessageEntityType.Url`.
+</ParamField>
+
+#### Match by entity type, offset, and length
+
+<ParamField path="type" type="MessageEntityType" required>
+  The entity type to match.
+</ParamField>
+
+<ParamField path="offset" type="int" required>
+  The starting character position of the entity.
+</ParamField>
+
+<ParamField path="length" type="int?">
+  The length of the entity in characters. Pass `null` to skip length matching.
+</ParamField>
+
+#### Match by entity type and content
+
+<ParamField path="type" type="MessageEntityType" required>
+  The entity type to match.
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  The text content the entity must contain.
+</ParamField>
+
+<ParamField path="stringComparison" type="StringComparison" default="StringComparison.CurrentCulture">
+  How the content comparison is performed.
+</ParamField>
+
+#### Match by type, position, and content
+
+<ParamField path="type" type="MessageEntityType" required>
+  The entity type to match.
+</ParamField>
+
+<ParamField path="offset" type="int" required>
+  Starting character position.
+</ParamField>
+
+<ParamField path="length" type="int?">
+  Length in characters.
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  Text content the entity must contain.
+</ParamField>
+
+<ParamField path="stringComparison" type="StringComparison" default="StringComparison.CurrentCulture">
+  Comparison method.
+</ParamField>
+
+**Example**
+
+```csharp
+[MessageHandler]
+[MessageHasEntity(MessageEntityType.Url)]
+public class HasUrlHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Message contains a URL.");
+    }
+}
+```
+
+---
+
+## See also
+
+- [Text filter attributes](/api/annotations/text-filters)
+- [Sender filter attributes](/api/annotations/sender-filters)
+- [Chat filter attributes](/api/annotations/chat-filters)

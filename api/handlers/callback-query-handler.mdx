@@ -1,0 +1,178 @@
+---
+title: "CallbackQueryHandler"
+description: "Abstract base class for handlers that process Telegram callback queries from inline keyboards."
+---
+
+## Overview
+
+`CallbackQueryHandler` handles the `CallbackQuery` update type. It fires when a user taps a button on an inline keyboard. The class provides helpers to acknowledge the query, edit the originating message, and send new messages.
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<CallbackQuery>
+        └── CallbackQueryHandler
+```
+
+Apply `[CallbackQueryHandler]` to register a class as a callback query handler.
+
+---
+
+## Registration attribute
+
+### `[CallbackQueryHandler]`
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+public sealed class CallbackQueryHandlerAttribute(int importance = 0)
+    : UpdateHandlerAttribute<CallbackQueryHandler>(UpdateType.CallbackQuery, importance)
+```
+
+Passes for any update where `Update.CallbackQuery` is non-null.
+
+<ParamField path="importance" type="int">
+  Execution priority within the `CallbackQuery` handler pool. Defaults to `0`.
+</ParamField>
+
+---
+
+## Abstract method
+
+```csharp
+public abstract Task<Result> Execute(
+    IHandlerContainer<CallbackQuery> container,
+    CancellationToken cancellation
+);
+```
+
+---
+
+## Protected properties
+
+<ResponseField name="Input" type="CallbackQuery">
+  The `CallbackQuery` being handled. Shorthand for `Container.ActualUpdate`.
+</ResponseField>
+
+<ResponseField name="Container" type="IHandlerContainer&lt;CallbackQuery&gt;">
+  Full handler context with `Client`, `StateStorage`, `CompletedFilters`, and more.
+</ResponseField>
+
+<ResponseField name="TypeData" type="string">
+  Extracts the most relevant data string from the callback query:
+  - `Input.Data` if set
+  - `Input.ChatInstance` if set
+  - `Input.GameShortName` if set
+</ResponseField>
+
+<ResponseField name="Client" type="ITelegramBotClient">
+  The Telegram bot client for direct API calls.
+</ResponseField>
+
+---
+
+## Protected helper methods
+
+### `Answer()`
+
+Acknowledges the callback query. Telegram requires every callback query to be answered; call this (or let the framework call it automatically) to dismiss the loading indicator on the user's client.
+
+```csharp
+protected async Task Answer(
+    string? text = null,
+    bool showAlert = false,
+    string? url = null,
+    int cacheTime = 0,
+    CancellationToken cancellationToken = default
+)
+```
+
+<ParamField path="text" type="string?">
+  Short text shown as a toast notification or in an alert popup. Up to 200 characters. Pass `null` to silently acknowledge.
+</ParamField>
+
+<ParamField path="showAlert" type="bool">
+  When `true`, the text is shown as a modal alert instead of a brief toast. Defaults to `false`.
+</ParamField>
+
+<ParamField path="url" type="string?">
+  URL to open in the user's browser after acknowledgement. Only valid for buttons that launched a game.
+</ParamField>
+
+<ParamField path="cacheTime" type="int">
+  Seconds Telegram may cache the answer on the client side. Defaults to `0`.
+</ParamField>
+
+---
+
+### `EditMessage()`
+
+Edits the text of the message the inline keyboard was attached to.
+
+```csharp
+protected async Task<Message> EditMessage(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    InlineKeyboardMarkup? replyMarkup = null,
+    IEnumerable<MessageEntity>? entities = null,
+    LinkPreviewOptions? linkPreviewOptions = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+<ParamField path="text" type="string" required>
+  New message text.
+</ParamField>
+
+<ParamField path="replyMarkup" type="InlineKeyboardMarkup?">
+  Replacement inline keyboard. Pass `null` to remove the keyboard.
+</ParamField>
+
+---
+
+### `Responce()`
+
+Sends a **new** message to the chat that the originating message belongs to. Throws if `Input.Message` is `null` (i.e., the callback came from an inline message).
+
+```csharp
+protected async Task<Message> Responce(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    ReplyParameters? replyParameters = null,
+    ReplyMarkup? replyMarkup = null,
+    ...
+    CancellationToken cancellationToken = default
+)
+```
+
+---
+
+## Usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using Telegram.Bot.Types.ReplyMarkups;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+using Telegrator.Filters.Callback; // [CallbackData]
+
+[CallbackQueryHandler]
+[CallbackData("confirm_action")]
+public class ConfirmActionHandler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<CallbackQuery> container,
+        CancellationToken cancellation)
+    {
+        // Acknowledge the tap immediately
+        await Answer(cancellationToken: cancellation);
+
+        // Replace the message content
+        await EditMessage(
+            "Action confirmed!",
+            replyMarkup: null,
+            cancellationToken: cancellation);
+
+        return Result.Ok();
+    }
+}
+```

@@ -1,0 +1,260 @@
+---
+title: 'Command filter attributes'
+description: 'Attributes for filtering bot command messages and their arguments, including aliases, argument count, and per-argument text and regex matching.'
+---
+
+Command filters work on top of `CommandHandlerAttribute`, which extracts the command name from a message that starts with a `BotCommand` entity at position 0. Apply `CommandHandlerAttribute` (or inherit `CommandHandler`) before using the filters on this page.
+
+## How command parsing works
+
+When Telegram sends `/settings language en`, the `CommandHandlerAttribute` strips the leading `/` and optional `@botusername` suffix, leaving `"settings"` as the extracted command. The remaining tokens `["language", "en"]` become the argument array, accessible via `Arguments` (0-indexed).
+
+## `CommandAlliasAttribute`
+
+Matches a message against one or more command names. This is the primary attribute used to route specific commands to specific handlers.
+
+```csharp
+public class CommandAlliasAttribute(params string[] alliases)
+    : UpdateFilterAttribute<Message>
+```
+
+<ParamField path="alliases" type="string[]" required>
+  One or more command names. Leading `/` characters are stripped automatically, so `"/start"` and `"start"` are equivalent.
+</ParamField>
+
+Optional property:
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `Description` | `string` | `"no description provided"` | Human-readable description of the command. Maximum 256 characters. Used for `BotCommand` listings. |
+
+<Note>
+  `AllowedTypes` is `UpdateType.Message` only — `CommandAlliasAttribute` does not match edited messages or channel posts.
+</Note>
+
+```csharp
+[CommandHandler]
+[CommandAllias("/start", "/begin", "/hello")]
+public class StartHandler : CommandHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Welcome!");
+    }
+}
+```
+
+---
+
+## Argument count
+
+### `ArgumentCountAttribute`
+
+Filters commands that have at least the specified number of arguments.
+
+```csharp
+public class ArgumentCountAttribute(int count) : MessageFilterAttribute
+```
+
+<ParamField path="count" type="int" required>
+  The minimum number of arguments required.
+</ParamField>
+
+```csharp
+// Requires at least 2 arguments: /cmd arg1 arg2
+[CommandHandler]
+[CommandAllias("cmd")]
+[ArgumentCount(2)]
+public class TwoArgHandler : CommandHandler { ... }
+```
+
+---
+
+## Per-argument text filters
+
+All argument filters are 0-indexed. The first argument after the command name is index `0`.
+
+### `ArgumentStartsWithAttribute`
+
+```csharp
+public class ArgumentStartsWithAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture,
+    int index = 0
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The prefix the argument must start with.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+<ParamField path="index" type="int" default="0">
+  0-based argument index.
+</ParamField>
+
+---
+
+### `ArgumentEndsWithAttribute`
+
+```csharp
+public class ArgumentEndsWithAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture,
+    int index = 0
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The suffix the argument must end with.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+<ParamField path="index" type="int" default="0">
+  0-based argument index.
+</ParamField>
+
+---
+
+### `ArgumentContainsAttribute`
+
+```csharp
+public class ArgumentContainsAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture,
+    int index = 0
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The substring the argument must contain.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+<ParamField path="index" type="int" default="0">
+  0-based argument index.
+</ParamField>
+
+---
+
+### `ArgumentEqualsAttribute`
+
+```csharp
+public class ArgumentEqualsAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture,
+    int index = 0
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The exact value the argument must equal.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+<ParamField path="index" type="int" default="0">
+  0-based argument index.
+</ParamField>
+
+---
+
+### `ArgumentRegexAttribute`
+
+Filters commands where a specific argument matches a regular expression.
+
+```csharp
+public class ArgumentRegexAttribute(
+    string pattern,
+    RegexOptions options = RegexOptions.None,
+    int index = 0
+) : MessageFilterAttribute
+```
+
+<ParamField path="pattern" type="string" required>
+  The regular expression pattern.
+</ParamField>
+
+<ParamField path="options" type="RegexOptions" default="RegexOptions.None">
+  Options to control regex behaviour.
+</ParamField>
+
+<ParamField path="index" type="int" default="0">
+  0-based argument index.
+</ParamField>
+
+---
+
+## Accessing arguments in the handler
+
+Inside a `CommandHandler` subclass you can read parsed arguments through protected properties:
+
+```csharp
+[CommandHandler]
+[CommandAllias("settings")]
+[ArgumentCount(1)]
+public class SettingsHandler : CommandHandler
+{
+    public override async Task Handle()
+    {
+        // Arguments[0] == "language", Arguments[1] == "en", etc.
+        string section = Arguments[0];
+        await Reply($"Opening settings: {section}");
+    }
+}
+```
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `ReceivedCommand` | `string` | The extracted command name without `/` |
+| `Arguments` | `string[]` | Space-split tokens after the command |
+| `ArgumentsString` | `string` | Everything after the command as a single string |
+
+---
+
+## Multi-alias routing example
+
+```csharp
+[CommandHandler]
+[CommandAllias("/help", "/support", "/faq")]
+public class HelpHandler : CommandHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("How can I help you?");
+    }
+}
+```
+
+```csharp
+// Route /settings language <code>
+[CommandHandler]
+[CommandAllias("settings")]
+[ArgumentEquals("language", index: 0)]
+public class LanguageSettingHandler : CommandHandler
+{
+    public override async Task Handle()
+    {
+        string code = Arguments.Length > 1 ? Arguments[1] : "en";
+        await Reply($"Language set to {code}.");
+    }
+}
+```
+
+---
+
+## See also
+
+- [Message filter attributes](/api/annotations/message-filters)
+- [Text filter attributes](/api/annotations/text-filters)

@@ -1,0 +1,275 @@
+---
+title: "Aspects and cross-cutting concerns"
+description: "Add pre- and post-execution logic to handlers through AOP interfaces and typed attributes."
+keywords: ["aspect", "IPreProcessor", "IPostProcessor", "BeforeExecution", "AfterExecution", "AOP", "cross-cutting"]
+---
+
+Cross-cutting concerns — logging, rate limiting, authorization, input validation, metrics — should not live inside handler business logic. Telegrator provides an Aspect-Oriented Programming (AOP) layer that attaches this kind of logic to handlers without modifying them.
+
+## Core interfaces
+
+```csharp
+// Runs before the handler's Execute() method
+public interface IPreProcessor
+{
+    Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default);
+}
+
+// Runs after the handler's Execute() method
+public interface IPostProcessor
+{
+    Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken);
+}
+```
+
+`BeforeExecution` returning `Result.Fault()` **stops execution**: the handler's `Execute` method is not called and post-processors are not run.
+
+`AfterExecution` returning `Result.Fault()` signals a failure in the post-execution phase but does not roll back the handler's work.
+
+## Self-processing
+
+A handler can implement the interfaces directly. This is the simplest approach when the concern applies only to that one handler:
+
+```csharp
+using Telegrator.Aspects;
+
+[MessageHandler]
+public class LoggingHandler : MessageHandler, IPreProcessor, IPostProcessor
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Message processed successfully!", cancellationToken: cancellation);
+        return Ok;
+    }
+
+    public async Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        var user = container.HandlingUpdate.Message?.From;
+        Console.WriteLine(
+            $"[{DateTime.Now:HH:mm:ss}] "
+            + $"User {user?.Id} ({user?.Username}) sent: "
+            + container.HandlingUpdate.Message?.Text);
+        return Ok;
+    }
+
+    public async Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        Console.WriteLine(
+            $"[{DateTime.Now:HH:mm:ss}] Message processing completed");
+        return Ok;
+    }
+}
+```
+
+## Typed processing via attributes
+
+Write a reusable processor class and attach it to any handler with `[BeforeExecution<T>]` or `[AfterExecution<T>]`:
+
+```csharp
+// Processor definitions
+public class MessageValidationProcessor : IPreProcessor
+{
+    public async Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        var message = container.HandlingUpdate.Message;
+
+        if (message?.Text == null)
+            return Result.Fault(); // no text — abort
+
+        if (message.Text.Length > 1000)
+            return Result.Fault(); // too long — abort
+
+        return Ok;
+    }
+}
+
+public class LoggingProcessor : IPostProcessor
+{
+    public async Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        Console.WriteLine(
+            $"Handler execution completed for update "
+            + container.HandlingUpdate.Id);
+        return Ok;
+    }
+}
+
+// Apply to a handler
+[MessageHandler]
+[BeforeExecution<MessageValidationProcessor>]
+[AfterExecution<LoggingProcessor>]
+public class ValidatedHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply(
+            "Valid message received and processed!",
+            cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+<Note>
+  `[BeforeExecution<T>]` and `[AfterExecution<T>]` are generic attributes. `T` must implement `IPreProcessor` or `IPostProcessor` respectively.
+</Note>
+
+## Combined approach
+
+You can mix both styles on the same handler — for example, using an attribute for authorization (reusable) while implementing `IPostProcessor` for audit logic specific to that handler:
+
+```csharp
+using Telegrator.Aspects;
+
+[MessageHandler]
+[BeforeExecution<AuthorizationProcessor>]
+public class SecureHandler : MessageHandler, IPostProcessor
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Secure operation completed!", cancellationToken: cancellation);
+        return Ok;
+    }
+
+    // Handler-specific post-processing
+    public async Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        Console.WriteLine(
+            $"Secure operation completed for user "
+            + container.HandlingUpdate.Message?.From?.Id);
+        return Ok;
+    }
+}
+```
+
+## Execution order
+
+```
+[BeforeExecution<T>] runs
+    ↓  (stop here if Result.Fault())
+IPreProcessor.BeforeExecution() runs (self-processing)
+    ↓  (stop here if Result.Fault())
+handler Execute() runs
+    ↓
+IPostProcessor.AfterExecution() runs (self-processing)
+    ↓
+[AfterExecution<T>] runs
+```
+
+## Common use cases
+
+<AccordionGroup>
+  <Accordion title="Rate limiting">
+    ```csharp
+    public class RateLimitProcessor : IPreProcessor
+    {
+        private readonly Dictionary<long, DateTime> _lastExecution = new();
+        private readonly TimeSpan _cooldown = TimeSpan.FromSeconds(5);
+
+        public async Task<Result> BeforeExecution(
+            IHandlerContainer container,
+            CancellationToken cancellationToken = default)
+        {
+            var userId = container.HandlingUpdate.Message?.From?.Id;
+            if (userId == null) return Ok;
+
+            if (_lastExecution.TryGetValue(userId.Value, out var lastExec)
+                && DateTime.Now - lastExec < _cooldown)
+            {
+                return Result.Fault(); // rate limit exceeded
+            }
+
+            _lastExecution[userId.Value] = DateTime.Now;
+            return Ok;
+        }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Metrics collection">
+    ```csharp
+    public class MetricsProcessor : IPostProcessor
+    {
+        private int _totalExecutions = 0;
+        private readonly object _lock = new();
+
+        public async Task<Result> AfterExecution(
+            IHandlerContainer container,
+            CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                _totalExecutions++;
+            }
+            Console.WriteLine(
+                $"Total handler executions: {_totalExecutions}");
+            return Ok;
+        }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Input validation">
+    ```csharp
+    public class MessageValidationProcessor : IPreProcessor
+    {
+        public async Task<Result> BeforeExecution(
+            IHandlerContainer container,
+            CancellationToken cancellationToken = default)
+        {
+            var message = container.HandlingUpdate.Message;
+
+            if (message?.Text == null)
+                return Result.Fault();
+
+            if (message.Text.Length > 1000)
+                return Result.Fault();
+
+            return Ok;
+        }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="Applying multiple processors">
+    ```csharp
+    [MessageHandler]
+    [BeforeExecution<RateLimitProcessor>]
+    [AfterExecution<MetricsProcessor>]
+    public class RateLimitedHandler : MessageHandler
+    {
+        public override async Task<Result> Execute(
+            IHandlerContainer<Message> container,
+            CancellationToken cancellation)
+        {
+            await Reply("Message processed!", cancellationToken: cancellation);
+            return Ok;
+        }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  Processor classes are instantiated per evaluation by the framework. If you need to share state between invocations (like a counter or a cache), use `static` fields or store the state in a singleton service.
+</Tip>

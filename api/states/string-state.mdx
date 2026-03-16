@@ -1,0 +1,131 @@
+---
+title: 'String state'
+description: 'Managing named workflow steps in Telegrator using string values stored via IStateStorage.'
+---
+
+String state lets you represent workflow steps with human-readable names instead of integers or enum values. Like numeric state, there is no dedicated machine class — you read and write string values directly through `IStateStorage`.
+
+## Storing and reading string state
+
+```csharp
+// Resolve the key for the current sender
+string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+
+// Write
+await StateStorage.SetAsync(key, "awaiting_city");
+
+// Read
+string? current = await StateStorage.GetAsync<string>(key);
+
+// Delete (clear state)
+await StateStorage.DeleteAsync(key);
+```
+
+---
+
+## Filtering by string state
+
+Use `StateAttribute<TKey, string>` to route an update to a handler only when the stored string equals a specific value:
+
+```csharp
+[MessageHandler]
+[State<SenderIdResolver, string>("awaiting_city")]
+public class AwaitingCityHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, "awaiting_zip");
+
+        await Reply($"Got your city: {Input.Text}. Now enter your ZIP code.");
+    }
+}
+```
+
+---
+
+## Named workflow example
+
+```csharp
+// /address — begin address collection
+[CommandHandler]
+[CommandAllias("address")]
+public class StartAddress : CommandHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, "awaiting_city");
+        await Reply("Please enter your city.");
+    }
+}
+
+// Collect city
+[MessageHandler]
+[State<SenderIdResolver, string>("awaiting_city")]
+public class AwaitingCity : MessageHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.SetAsync(key, "awaiting_zip");
+        await Reply($"City saved: {Input.Text}. Now enter your ZIP code.");
+    }
+}
+
+// Collect ZIP
+[MessageHandler]
+[State<SenderIdResolver, string>("awaiting_zip")]
+public class AwaitingZip : MessageHandler
+{
+    public override async Task Handle()
+    {
+        string key = new SenderIdResolver().ResolveKey(HandlingUpdate);
+        await StateStorage.DeleteAsync(key);  // clear state
+        await Reply("Address saved!");
+    }
+}
+```
+
+---
+
+## Comparing string state to enum state
+
+| | Enum state | String state |
+|--|------------|-------------|
+| Type-safe | Yes | No |
+| Refactoring-friendly | Yes — rename in one place | String literals scattered across handlers |
+| `Advance()` / `Retreat()` | Available via `EnumStateMachine<T>` | Must be implemented manually |
+| Readability | Depends on enum names | Immediately readable in code and storage |
+| Use case | Fixed, known flow steps | Dynamic or data-driven flow names |
+
+---
+
+## Key naming
+
+Because string state keys are raw strings, use a consistent naming prefix to avoid collisions with other state types for the same user:
+
+```csharp
+string key = $"address:{new SenderIdResolver().ResolveKey(HandlingUpdate)}";
+```
+
+---
+
+## Clearing string state
+
+Call `DeleteAsync` when the workflow is complete or cancelled:
+
+```csharp
+await StateStorage.DeleteAsync(key);
+```
+
+After deletion, `GetAsync<string>(key)` returns `null` and no `State<TKey, string>` filter will match, effectively removing the user from the active flow.
+
+---
+
+## See also
+
+- [State machine](/api/states/state-machine)
+- [Enum state](/api/states/enum-state)
+- [Numeric state](/api/states/numeric-state)
+- [State filter attributes](/api/annotations/state-filters)

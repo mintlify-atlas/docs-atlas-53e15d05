@@ -1,0 +1,189 @@
+---
+title: "Project organization"
+description: "Recommended folder structure, naming conventions, and handler registration patterns for Telegrator bots."
+---
+
+As your bot grows, keeping handler files, filters, and state definitions well-organized makes the codebase easier to navigate and maintain. This page covers the conventions that work well with Telegrator's attribute-driven architecture.
+
+---
+
+## Recommended folder structure
+
+Group files by feature or domain rather than by technical type. Each feature folder contains everything related to that feature: its handlers, any custom filters it needs, and its state definitions.
+
+```
+MyBot/
+├── Features/
+│   ├── Registration/
+│   │   ├── RegistrationState.cs          # Enum or numeric state
+│   │   ├── StartRegistrationHandler.cs
+│   │   ├── NameInputHandler.cs
+│   │   └── AgeInputHandler.cs
+│   ├── Settings/
+│   │   ├── SettingsHandler.cs            # BranchingCommandHandler
+│   │   └── LanguageCallbackHandler.cs
+│   └── Moderation/
+│       ├── AdminOnlyFilter.cs            # Feature-specific filter
+│       └── BanHandler.cs
+├── Filters/
+│   └── RateLimitFilter.cs             # Shared / cross-feature filters
+├── Aspects/
+│   ├── LoggingProcessor.cs
+│   └── ValidationProcessor.cs
+├── Services/
+│   ├── IUserRepository.cs
+│   └── UserRepository.cs
+└── Program.cs
+```
+
+<Tip>
+Filters and aspects used by only one feature belong in that feature's folder. Promote them to `Filters/` or `Aspects/` only when a second feature needs to reuse them.
+</Tip>
+
+---
+
+## Naming conventions
+
+| Item | Convention | Example |
+|---|---|---|
+| Handler class | `<Action>Handler` | `StartRegistrationHandler` |
+| Filter attribute | `<Purpose>Attribute` or `<Purpose>Filter` | `AdminOnlyAttribute`, `RateLimitFilter` |
+| Pre/post-processor | `<Purpose>Processor` | `LoggingProcessor` |
+| State enum | `<Feature>State` | `RegistrationState`, `QuizState` |
+| Branching handler | `<Feature>Handler` (inherits `Branching*`) | `SettingsHandler` |
+
+Suffix handler classes with `Handler` so they are immediately identifiable when scanning a folder. Use descriptive names that describe what the handler _does_ rather than what update type it handles.
+
+---
+
+## When to use each handler style
+
+<AccordionGroup>
+  <Accordion title="Class handlers (MessageHandler, CommandHandler, …)">
+    Use class handlers as the default choice. They support constructor injection, implement `IPreProcessor`/`IPostProcessor` directly, and are straightforward to test in isolation.
+
+    ```csharp
+    [CommandHandler]
+    [CommandAlias("start")]
+    public class StartHandler : CommandHandler
+    {
+        private readonly IUserRepository _users;
+
+        public StartHandler(IUserRepository users) => _users = users;
+
+        public override async Task<Result> Execute(
+            IHandlerContainer<Message> container,
+            CancellationToken cancellation)
+        {
+            await _users.EnsureExistsAsync(container.Input.From!.Id, cancellation);
+            await Reply("Welcome!", cancellationToken: cancellation);
+            return Ok;
+        }
+    }
+    ```
+
+    Choose class handlers when the handler needs services, has non-trivial logic, or must be tested independently.
+  </Accordion>
+
+  <Accordion title="Method handlers (AddMethod)">
+    Method handlers are best for simple, stateless logic that does not need injected services. They reduce boilerplate for handlers with three or fewer lines of logic.
+
+    ```csharp
+    [MessageHandler]
+    [TextStartsWith("/", Modifiers = FilterModifier.Not)]
+    private static async Task<Result> EchoHandler(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellationToken)
+    {
+        await container.Reply(
+            $"You said: \"{container.Input.Text}\"",
+            cancellationToken: cancellationToken);
+        return Ok;
+    }
+
+    // Registration
+    builder.Handlers.AddMethod<Message>(EchoHandler);
+    ```
+
+    Prefer method handlers for prototyping or for tiny handlers that would otherwise be one-method classes.
+  </Accordion>
+
+  <Accordion title="Branching handlers (BranchingMessageHandler, BranchingCommandHandler)">
+    Branching handlers group multiple related entry points into one class. Each method gets its own filter set and is registered as a separate handler, but all methods share the same class instance.
+
+    ```csharp
+    [CommandHandler]
+    public class SettingsHandler : BranchingCommandHandler
+    {
+        [CommandAlias("settings")]
+        public async Task<Result> ShowSettings(
+            IHandlerContainer<Message> container,
+            CancellationToken cancellation)
+        {
+            await Reply("Settings menu:");
+            return Ok;
+        }
+
+        [CommandAlias("settings", "language")]
+        public async Task<Result> SetLanguage(
+            IHandlerContainer<Message> container,
+            CancellationToken cancellation)
+        {
+            var language = Arguments.FirstOrDefault();
+            await Reply($"Language set to: {language}");
+            return Ok;
+        }
+    }
+    ```
+
+    Use branching handlers when several commands or message patterns share state or helper methods but are too closely related to warrant separate classes.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Handler registration patterns
+
+<Tabs>
+  <Tab title="Assembly-wide discovery (recommended)">
+    Automatically discovers all handler classes in the current assembly. No manual registration is needed when you add new handlers.
+
+    ```csharp
+    // Telegrator.Hosting / Telegrator.Hosting.Web
+    builder.Handlers.CollectHandlersAssemblyWide();
+    ```
+
+    This is the recommended approach for production applications. Use it together with the feature-folder structure so that adding a new feature is a matter of creating files in a new folder.
+  </Tab>
+
+  <Tab title="Domain-wide discovery">
+    Scans all assemblies loaded in the current `AppDomain`. Useful when handlers are spread across multiple projects or plugin assemblies.
+
+    ```csharp
+    // Core TelegratorClient
+    bot.Handlers.CollectHandlersDomainWide();
+    ```
+  </Tab>
+
+  <Tab title="Individual registration">
+    Register handlers one by one. Useful when you want explicit control over which handlers are active, or during testing.
+
+    ```csharp
+    builder.Handlers.AddHandler<StartHandler>();
+    builder.Handlers.AddHandler<HelpHandler>();
+    builder.Handlers.AddMethod<Message>(EchoHandler);
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Separating bot logic from application logic
+
+Keep bot-specific code (handlers, filters, aspects) separate from your core domain logic (services, repositories, domain models):
+
+- **Handlers** orchestrate: they read input from `IHandlerContainer<T>`, call service methods, and send replies.
+- **Services** implement business rules and are unaware of Telegram types.
+- **Repositories** handle data access and are unaware of both Telegram types and service orchestration.
+
+This separation means your domain logic is independently testable without needing to construct `IHandlerContainer<T>` mocks. See [Testing strategies](/best-practices/testing) for examples.

@@ -1,0 +1,92 @@
+---
+title: "Awaiting mechanism"
+description: "Pause a handler mid-execution and resume it when the user sends their next message."
+---
+
+State machines work well for long multi-step conversations, but they require you to define every step as a separate handler class. The awaiting mechanism solves a simpler problem: you need to ask the user a question and use the answer in the same logical flow, without splitting your code across multiple handlers.
+
+## How it works
+
+Calling `container.AwaitMessage()` registers a temporary handler that will capture the next matching update. The current handler then suspends at that point. When the user replies, the temporary handler is triggered, the `Task` completes, and execution resumes from where it left off.
+
+```csharp
+[CommandHandler]
+[CommandAlias("ask")]
+public class AskHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("What is your name?");
+
+        // Suspend here until the same user sends a message
+        var nextMessage = await container.AwaitMessage().BySenderId(cancellation);
+
+        await Reply($"Hello, {nextMessage.Text}!");
+        return Ok;
+    }
+}
+```
+
+<Steps>
+  <Step title="Handler starts">
+    `AskHandler.Execute` runs. It sends "What is your name?" and calls `AwaitMessage()`.
+  </Step>
+  <Step title="Handler suspends">
+    A temporary awaiter handler is registered. The current execution pauses at the `await`.
+  </Step>
+  <Step title="User replies">
+    The user sends a message. The awaiter matches it and returns the `Message` object.
+  </Step>
+  <Step title="Handler resumes">
+    Execution continues immediately after the `await`. The handler has access to the user's reply as `nextMessage`.
+  </Step>
+</Steps>
+
+## AwaitingProvider and the awaiter API
+
+Under the hood, `container.AwaitMessage()` returns an awaiter object from `AwaitingProvider`. The awaiter is not active until you call a scoping method on it:
+
+| Method | Behaviour |
+|---|---|
+| `.BySenderId(cancellationToken)` | Waits for the next message from the same sender. Returns `Task<Message>`. |
+
+The `AwaitingProvider` maintains a separate list of awaiter descriptors. Each awaiter is registered just before the outer handler suspends and automatically removed from the list once it fires (or when the `CancellationToken` is cancelled).
+
+## Cancellation
+
+Always pass your handler's `CancellationToken` to `.BySenderId()`:
+
+```csharp
+var nextMessage = await container.AwaitMessage().BySenderId(cancellation);
+```
+
+If the bot shuts down or the token is cancelled while the handler is waiting, the `Task` is cancelled and the handler exits cleanly without leaking the temporary awaiter registration.
+
+## Awaiting vs state management
+
+Both approaches can model multi-step conversations. Choose based on the nature of the interaction:
+
+<AccordionGroup>
+  <Accordion title="Use the awaiting mechanism when...">
+    - The entire conversation fits inside one logical function
+    - You need the user's previous answer to determine the next question
+    - The conversation is short (2–4 steps)
+    - You want the simplest possible code
+  </Accordion>
+  <Accordion title="Use state management when...">
+    - The conversation can be interrupted and resumed later (e.g. across bot restarts)
+    - Different parts of your bot re-enter the same flow from multiple entry points
+    - You have many steps and want each step in its own handler class
+    - You need persistent state (requires a custom state keeper backed by a database)
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+The awaiting mechanism holds the handler's execution context in memory. If the bot process restarts while a user is mid-conversation, the awaiter is lost and the conversation must start over.
+</Note>
+
+## MightAwait attribute
+
+When a handler uses `AwaitMessage()` for an update type that differs from its primary type, declare the additional type with `[MightAwait]`. This tells the framework to subscribe to that update type on the Telegram polling/webhook side even when no permanent handler is registered for it.
+
+For most `CommandHandler` or `MessageHandler` implementations that await another `Message`, this attribute is not required because the framework already subscribes to `UpdateType.Message`.

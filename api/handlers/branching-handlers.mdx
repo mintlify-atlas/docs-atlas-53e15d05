@@ -1,0 +1,159 @@
+---
+title: "Branching Handlers"
+description: "Define multiple independent handler branches in a single class, each with its own filter attributes."
+---
+
+## Overview
+
+Branching handlers let you group related update-handling logic into one class while still giving each branch its own independent filter set. Telegrator discovers every **public instance method** declared directly on the class and registers each one as a separate handler internally.
+
+The branching base classes mirror their non-branching counterparts:
+
+| Branching class | Non-branching equivalent |
+|---|---|
+| `BranchingMessageHandler` | `MessageHandler` |
+| `BranchingCommandHandler` | `CommandHandler` |
+
+---
+
+## How it works
+
+1. Apply a handler attribute (`[MessageHandler]`, `[CommandHandler]`) to the **class**.
+2. Add filter attributes to the **class** to set a baseline filter that all branches share.
+3. Declare **public methods** with no parameters for each branch. Each method may carry additional filter attributes that further narrow when that specific branch runs.
+4. Each branch method must return either `void` or `Task<Result>`.
+
+Telegrator reflects over the class at startup and creates one `HandlerDescriptor` per branch method. The branch-level filters are merged with the class-level filters.
+
+<Note>
+  Branch methods must have **no parameters**. Access the update through the inherited `Input` and `Container` properties.
+</Note>
+
+---
+
+## BranchingMessageHandler
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<Message>
+        └── BranchingUpdateHandler<Message>
+              └── BranchingMessageHandler
+```
+
+### Registration
+
+Apply `[MessageHandler]` to the class. Each public method is registered as a branch.
+
+### Protected properties
+
+Same as `MessageHandler`: `Input`, `Container`, `Client`, `HandlingUpdate`, `ExtraData`, `CompletedFilters`, `StateStorage`, `Cancellation`.
+
+<ResponseField name="Cancellation" type="CancellationToken">
+  The cancellation token for the current branch execution. Set by the framework before the branch method is called.
+</ResponseField>
+
+### Helper methods
+
+`Reply()` and `Responce()` — identical signatures to those on `MessageHandler`. See [MessageHandler — helper methods](/api/handlers/message-handler#protected-helper-methods).
+
+---
+
+## BranchingCommandHandler
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<Message>
+        └── BranchingUpdateHandler<Message>
+              └── BranchingMessageHandler
+                    └── BranchingCommandHandler
+```
+
+### Registration
+
+Apply `[CommandHandler]` to the class.
+
+### Additional protected properties
+
+<ResponseField name="ReceivedCommand" type="string">
+  The command text without `/` and without `@BotUsername`.
+</ResponseField>
+
+<ResponseField name="Arguments" type="string[]">
+  The message split by spaces with the command token removed.
+</ResponseField>
+
+<ResponseField name="ArgumentsString" type="string">
+  Everything after the command as a single string.
+</ResponseField>
+
+---
+
+## Branch method rules
+
+| Rule | Detail |
+|---|---|
+| Visibility | Must be `public` |
+| Parameters | Must have **none** |
+| Return type | `void` or `Task<Result>` |
+| Attributes | May carry filter attributes for branch-specific filtering |
+| Count | At least one branch method must be present |
+
+---
+
+## Usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+using Telegrator.Filters.Text; // [ContainsText]
+using Telegrator.Filters.Command; // [Command]
+
+// All branches share the [MessageHandler] class-level filter.
+[MessageHandler]
+public class KeywordRouter : BranchingMessageHandler
+{
+    // Branch 1: fires when the message contains "help"
+    [ContainsText("help")]
+    public async Task<Result> OnHelp()
+    {
+        await Reply("Here are the available commands: /start, /info",
+            parseMode: ParseMode.Html,
+            cancellationToken: Cancellation);
+        return Result.Ok();
+    }
+
+    // Branch 2: fires when the message contains "info"
+    [ContainsText("info")]
+    public async Task<Result> OnInfo()
+    {
+        await Reply("This bot was built with Telegrator.",
+            cancellationToken: Cancellation);
+        return Result.Ok();
+    }
+}
+```
+
+```csharp
+// BranchingCommandHandler example
+[CommandHandler]
+public class AdminCommands : BranchingCommandHandler
+{
+    [Command("ban")]
+    public async Task<Result> Ban()
+    {
+        string target = Arguments.ElementAtOrDefault(0) ?? "(no target)";
+        await Reply($"Banned: {target}", cancellationToken: Cancellation);
+        return Result.Ok();
+    }
+
+    [Command("unban")]
+    public async Task<Result> Unban()
+    {
+        string target = Arguments.ElementAtOrDefault(0) ?? "(no target)";
+        await Reply($"Unbanned: {target}", cancellationToken: Cancellation);
+        return Result.Ok();
+    }
+}
+```

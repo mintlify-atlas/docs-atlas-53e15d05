@@ -1,0 +1,100 @@
+---
+title: "TelegratorOptions"
+description: "Configuration options that control bot behavior, concurrency, routing, and execution policies."
+---
+
+## Overview
+
+`TelegratorOptions` is a plain C# class whose properties are read by `TelegratorClient` and the internal update router at startup. Pass an instance to the `TelegratorClient` constructor or configure it in a hosted setup.
+
+```csharp
+var options = new TelegratorOptions
+{
+    MaximumParallelWorkingHandlers = 10,
+    ExclusiveAwaitingHandlerRouting = true,
+    ExceptIntersectingCommandAliases = true
+};
+```
+
+---
+
+## Properties
+
+<ResponseField name="Token" type="string">
+  The bot token used when building a `TelegratorClient` through the hosted-service path. When you construct `TelegratorClient` directly from a token string or `TelegramBotClientOptions`, this property is not used for authentication.
+
+  Default: `string.Empty`
+</ResponseField>
+
+<ResponseField name="BaseUrl" type="string?">
+  Override the Telegram Bot API server URL. Set this when you run a local Bot API server. When `null` the official `https://api.telegram.org` endpoint is used.
+
+  Default: `null`
+</ResponseField>
+
+<ResponseField name="UseTestEnvironment" type="bool">
+  When `true`, all requests are sent to the Telegram test environment. Useful during development to avoid affecting production users.
+
+  Default: `false`
+</ResponseField>
+
+<ResponseField name="RetryThreshold" type="int">
+  Maximum number of seconds the client will wait before retrying a failed request. Maps to the flood-wait window reported by Telegram.
+
+  Default: `60`
+</ResponseField>
+
+<ResponseField name="RetryCount" type="int">
+  Number of retry attempts for transient API failures before the error is propagated.
+
+  Default: `3`
+</ResponseField>
+
+<ResponseField name="MaximumParallelWorkingHandlers" type="int?">
+  Upper bound on how many handler executions can run concurrently. Set to `null` for no limit. Restricting parallelism helps in resource-constrained environments.
+
+  Default: `null` (no limit)
+</ResponseField>
+
+<ResponseField name="ExclusiveAwaitingHandlerRouting" type="bool">
+  When `true`, updates routed to an awaiting handler (from `AwaitMessage()` or similar) are not also dispatched to regular registered handlers. When `false`, the same update can trigger both an awaiter and a regular handler.
+
+  Default: `false`
+</ResponseField>
+
+<ResponseField name="ExceptIntersectingCommandAliases" type="bool">
+  When `true`, if multiple command handlers declare the same command alias the router raises an error rather than silently calling all of them. Recommended to keep enabled to catch accidental duplicates.
+
+  Default: `true`
+</ResponseField>
+
+<ResponseField name="GlobalCancellationToken" type="CancellationToken">
+  A cancellation token shared across all bot operations. If you do not set this explicitly it is populated from the `cancellationToken` argument of `StartReceiving` the first time it is called.
+
+  Default: `default` (`CancellationToken.None`)
+</ResponseField>
+
+---
+
+## Usage example
+
+```csharp
+using Telegrator;
+
+var options = new TelegratorOptions
+{
+    // Cap parallelism to avoid overloading the API
+    MaximumParallelWorkingHandlers = 20,
+
+    // Awaiters get the update exclusively — regular handlers won't fire for the same update
+    ExclusiveAwaitingHandlerRouting = true,
+
+    // Fail fast if two handlers accidentally claim the same command
+    ExceptIntersectingCommandAliases = true
+};
+
+var bot = new TelegratorClient(
+    new TelegramBotClientOptions("YOUR_BOT_TOKEN"),
+    options
+);
+```

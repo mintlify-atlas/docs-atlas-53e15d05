@@ -1,0 +1,160 @@
+---
+title: "Commands"
+description: "Handle bot commands like /start and /help using CommandHandler and CommandAlias."
+---
+
+Telegram treats any message that begins with `/` as a command. The framework uses a dedicated `CommandHandler` base class to process these messages, giving them higher execution priority than plain `MessageHandler` handlers.
+
+## What makes a command
+
+A message is considered a command when:
+
+- The first entity in the message is of type `BotCommand`
+- The entity starts at offset 0 (the very beginning of the text)
+- The command is not empty
+
+When sent in a group, a command may include your bot's username (e.g. `/start@MyBot`). The framework strips the username suffix automatically and verifies it matches your bot before passing the update to your handler.
+
+## CommandHandler vs MessageHandler
+
+`CommandHandler` extends `MessageHandler` and adds:
+
+- Automatic command extraction (the `ReceivedCommand` property, without the `/` prefix)
+- Argument parsing via the `Arguments` and `ArgumentsString` properties
+- A higher **importance** value (`1` vs `0`), so command handlers always run before plain message handlers when both would otherwise match the same update
+
+<Note>
+Because `CommandHandler` has a higher importance than `MessageHandler`, you should never add a `[TextStartsWith("/")]` filter to a plain `MessageHandler` to catch commands — use `CommandHandler` instead.
+</Note>
+
+## The [CommandHandler] and [CommandAlias] attributes
+
+Every command handler requires two attributes:
+
+- `[CommandHandler]` — marks the class as a command handler and registers it for `UpdateType.Message`
+- `[CommandAlias("name")]` — filters the handler to a specific command name (without the `/` prefix)
+
+```csharp
+[CommandHandler]
+[CommandAlias("start")]
+public class StartHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Welcome! Use /help to see available commands.");
+        return Ok;
+    }
+}
+```
+
+`CommandAlias` accepts one or more strings. All leading `/` characters are stripped automatically, so `[CommandAlias("/start")]` and `[CommandAlias("start")]` are equivalent.
+
+## Multiple aliases on one handler
+
+Pass multiple strings to `[CommandAlias]` to route several command names to the same handler:
+
+```csharp
+[CommandHandler]
+[CommandAlias("help", "h", "?")]
+public class HelpHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Available commands:\n/start - Start the bot\n/help - Show this message");
+        return Ok;
+    }
+}
+```
+
+<Tip>
+The `Description` property on `CommandAlias` (max 256 characters) is reserved for future use with Telegram's `setMyCommands` API.
+</Tip>
+
+## Accessing command arguments
+
+`CommandHandler` exposes two argument-related properties:
+
+| Property | Type | Description |
+|---|---|---|
+| `Arguments` | `string[]` | Message text split by spaces, with the command itself (index 0) removed |
+| `ArgumentsString` | `string` | Everything after the command name as a single string |
+| `ReceivedCommand` | `string` | The command that was matched, without `/` |
+
+```csharp
+[CommandHandler]
+[CommandAlias("echo")]
+public class EchoCommandHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        // /echo hello world  →  ArgumentsString = "hello world"
+        //                        Arguments = ["hello", "world"]
+        if (Arguments.Length == 0)
+        {
+            await Reply("Usage: /echo <text>");
+            return Ok;
+        }
+
+        await Reply(ArgumentsString);
+        return Ok;
+    }
+}
+```
+
+Arguments are also available in `BranchingCommandHandler` through the same `Arguments` property. See [Branching handlers](/guides/branching-handlers) for details.
+
+## Complete example
+
+The following example shows a typical command setup: `/start`, `/help`, and a catch-all echo handler for non-command messages.
+
+```csharp
+[CommandHandler]
+[CommandAlias("start")]
+public class StartHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Welcome! Use /help to see available commands.");
+        return Ok;
+    }
+}
+
+[CommandHandler]
+[CommandAlias("help")]
+public class HelpHandler : CommandHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply("Available commands:\n/start - Start the bot\n/help - Show this help");
+        return Ok;
+    }
+}
+
+// Handles any plain text message that is NOT a command
+[MessageHandler]
+[TextStartsWith("/", Modifiers = FilterModifier.Not)]
+public class EchoHandler : MessageHandler
+{
+    public override async Task<Result> Execute(IHandlerContainer<Message> container, CancellationToken cancellation)
+    {
+        await Reply($"You said: \"{Input.Text}\"");
+        return Ok;
+    }
+}
+```
+
+## Importance and execution order
+
+Importance is an internal priority that determines which handler type runs first when multiple handlers could process the same update:
+
+| Handler type | Importance |
+|---|---|
+| `CommandHandler` | 1 (highest for message updates) |
+| `MessageHandler` | 0 |
+| `AnyUpdateHandler` | -1 |
+
+This means `/start` will always be processed by `StartHandler` before any `MessageHandler` that might also match the text `/start`, with no additional configuration required.
+
+<Warning>
+Avoid catching command messages with `[TextStartsWith("/")]` on a `MessageHandler`. Because `CommandHandler` has higher importance, it processes the update first. Your `MessageHandler` will still execute unless you explicitly want it to.
+</Warning>

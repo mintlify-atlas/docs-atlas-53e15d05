@@ -1,0 +1,173 @@
+---
+title: "TelegratorClient"
+description: "Main client class for the Telegrator framework. Extends TelegramBotClient with reactive update-handling capabilities."
+---
+
+## Overview
+
+`TelegratorClient` is the entry point for every Telegrator bot. It extends the official `TelegramBotClient` from the Telegram.Bot library and adds the handler registration system, update routing, and awaiting infrastructure on top.
+
+```
+TelegramBotClient
+  └── TelegratorClient : ITelegratorBot, ICollectingProvider
+```
+
+<Note>
+  `BotInfo.User` is populated **synchronously** during construction by calling `GetMe()` on the underlying client. The constructor blocks until the API responds, so the bot identity is available immediately after `new TelegratorClient(...)` returns.
+</Note>
+
+---
+
+## Constructors
+
+### `TelegratorClient(string, HttpClient?, CancellationToken)`
+
+Create a client directly from a bot token string.
+
+```csharp
+var bot = new TelegratorClient("YOUR_BOT_TOKEN");
+```
+
+<ParamField path="token" type="string" required>
+  The bot token issued by [@BotFather](https://t.me/botfather).
+</ParamField>
+
+<ParamField path="httpClient" type="HttpClient?">
+  An optional custom `HttpClient` to use for all API requests. Useful for proxies or custom timeout settings. Defaults to `null`.
+</ParamField>
+
+<ParamField path="cancellationToken" type="CancellationToken">
+  Cancellation token forwarded to the underlying `TelegramBotClient`. Defaults to `default`.
+</ParamField>
+
+---
+
+### `TelegratorClient(TelegramBotClientOptions, HttpClient?, CancellationToken)`
+
+Create a client from a pre-built `TelegramBotClientOptions` object. Use this when you need to configure `BaseUrl` or the test environment via the standard Telegram.Bot options type.
+
+```csharp
+var options = new TelegramBotClientOptions("YOUR_BOT_TOKEN");
+var bot = new TelegratorClient(options);
+```
+
+<ParamField path="options" type="TelegramBotClientOptions" required>
+  Standard Telegram.Bot client options including token, base URL, and test-environment flag.
+</ParamField>
+
+<ParamField path="httpClient" type="HttpClient?">
+  Optional custom `HttpClient`. Defaults to `null`.
+</ParamField>
+
+<ParamField path="cancellationToken" type="CancellationToken">
+  Cancellation token forwarded to the underlying `TelegramBotClient`. Defaults to `default`.
+</ParamField>
+
+---
+
+### `TelegratorClient(TelegramBotClientOptions, TelegratorOptions?, HttpClient?, CancellationToken)`
+
+Full constructor that accepts both Telegram.Bot options and Telegrator-specific options. This is the most flexible overload.
+
+```csharp
+var options = new TelegramBotClientOptions("YOUR_BOT_TOKEN");
+var telegratorOptions = new TelegratorOptions
+{
+    MaximumParallelWorkingHandlers = 10,
+    ExclusiveAwaitingHandlerRouting = true
+};
+var bot = new TelegratorClient(options, telegratorOptions);
+```
+
+<ParamField path="options" type="TelegramBotClientOptions" required>
+  Standard Telegram.Bot client options.
+</ParamField>
+
+<ParamField path="telegratorOptions" type="TelegratorOptions?">
+  Telegrator-specific configuration. When `null`, a default `TelegratorOptions` instance is created automatically.
+</ParamField>
+
+<ParamField path="httpClient" type="HttpClient?">
+  Optional custom `HttpClient`. Defaults to `null`.
+</ParamField>
+
+<ParamField path="cancellationToken" type="CancellationToken">
+  Cancellation token forwarded to the underlying `TelegramBotClient`. Defaults to `default`.
+</ParamField>
+
+---
+
+## Properties
+
+<ResponseField name="Options" type="TelegratorOptions">
+  The active Telegrator configuration for this client instance. Set during construction and readable throughout the bot lifetime.
+</ResponseField>
+
+<ResponseField name="Handlers" type="IHandlersCollection">
+  The collection of registered handler descriptors, organized by `UpdateType`. Handlers are added to this collection before calling `StartReceiving`.
+</ResponseField>
+
+<ResponseField name="BotInfo" type="ITelegramBotInfo">
+  Information about the bot itself, retrieved synchronously on construction. `BotInfo.User` exposes the `User` object returned by `GetMe()`.
+</ResponseField>
+
+<ResponseField name="UpdateRouter" type="IUpdateRouter">
+  The active update router. This property throws an `Exception` if accessed before `StartReceiving` is called, because the router is created lazily during startup.
+</ResponseField>
+
+---
+
+## Methods
+
+### `StartReceiving`
+
+Initializes the update router and begins long-polling for Telegram updates.
+
+```csharp
+void StartReceiving(
+    ReceiverOptions? receiverOptions = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+<ParamField path="receiverOptions" type="ReceiverOptions?">
+  Optional Telegram.Bot receiver configuration, such as which `UpdateType`s to allow. When `null`, all update types are received.
+</ParamField>
+
+<ParamField path="cancellationToken" type="CancellationToken">
+  Token to stop receiving updates. Also stored in `Options.GlobalCancellationToken` if that property has not been set already.
+</ParamField>
+
+The method returns immediately — polling runs on a background task. If a fatal error occurs the router's `HandleErrorAsync` is called before the background task exits.
+
+---
+
+## Usage example
+
+```csharp
+using Telegrator;
+using Telegrator.Handlers;
+using Telegram.Bot.Polling;
+
+// 1. Create the client
+var bot = new TelegratorClient(
+    token: "YOUR_BOT_TOKEN",
+    telegratorOptions: new TelegratorOptions
+    {
+        MaximumParallelWorkingHandlers = 20
+    }
+);
+
+// 2. Register handlers by scanning the current assembly
+bot.Handlers.Collect();
+
+// 3. Start receiving (non-blocking)
+using var cts = new CancellationTokenSource();
+bot.StartReceiving(
+    receiverOptions: new ReceiverOptions { DropPendingUpdates = true },
+    cancellationToken: cts.Token
+);
+
+Console.WriteLine($"Bot @{bot.BotInfo.User.Username} is running. Press Ctrl+C to stop.");
+await Task.Delay(Timeout.Infinite, cts.Token);
+```

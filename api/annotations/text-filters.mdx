@@ -1,0 +1,214 @@
+---
+title: 'Text filter attributes'
+description: 'Attributes for filtering message updates based on text content, including prefix, suffix, substring, exact match, and word boundary checks.'
+---
+
+Text filter attributes all extend `MessageFilterAttribute` and operate on the text body of a message. They require the message to have non-empty text — updates without text are automatically rejected.
+
+## `TextStartsWithAttribute`
+
+Filters messages whose text starts with the given string.
+
+```csharp
+public class TextStartsWithAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The prefix the message text must start with.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics. Use `StringComparison.OrdinalIgnoreCase` for case-insensitive matching.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[TextStartsWith("Order:")]
+public class OrderTextHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Processing your order...");
+    }
+}
+```
+
+---
+
+## `TextEndsWithAttribute`
+
+Filters messages whose text ends with the given string.
+
+```csharp
+public class TextEndsWithAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The suffix the message text must end with.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[TextEndsWith("?")]
+public class QuestionHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("You asked a question!");
+    }
+}
+```
+
+---
+
+## `TextContainsAttribute`
+
+Filters messages whose text contains the given substring.
+
+```csharp
+public class TextContainsAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The substring the message text must contain.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[TextContains("promo", StringComparison.OrdinalIgnoreCase)]
+public class PromoHandler : MessageHandler { ... }
+```
+
+---
+
+## `TextEqualsAttribute`
+
+Filters messages whose text exactly matches the given string.
+
+```csharp
+public class TextEqualsAttribute(
+    string content,
+    StringComparison comparison = StringComparison.InvariantCulture
+) : MessageFilterAttribute
+```
+
+<ParamField path="content" type="string" required>
+  The exact string the message text must equal.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+```csharp
+[MessageHandler]
+[TextEquals("yes", StringComparison.OrdinalIgnoreCase)]
+public class ConfirmHandler : MessageHandler
+{
+    public override async Task Handle()
+    {
+        await Reply("Confirmed!");
+    }
+}
+```
+
+---
+
+## `HasTextAttribute`
+
+Filters messages that contain any non-empty text. Useful when you only need to know a message has text but do not care about its content.
+
+```csharp
+public class HasTextAttribute() : MessageFilterAttribute
+```
+
+No parameters.
+
+```csharp
+[MessageHandler]
+[HasText]
+public class AnyTextHandler : MessageHandler { ... }
+```
+
+---
+
+## `TextContainsWordAttribute`
+
+Filters messages whose text contains a specific *word*. A word is a match that is not immediately adjacent to other alphabetic characters.
+
+```csharp
+public class TextContainsWordAttribute(
+    string word,
+    StringComparison comparison = StringComparison.InvariantCulture,
+    int startIndex = 0
+) : MessageFilterAttribute
+```
+
+<ParamField path="word" type="string" required>
+  The word to find. Must appear as a standalone word, not as part of a longer word.
+</ParamField>
+
+<ParamField path="comparison" type="StringComparison" default="StringComparison.InvariantCulture">
+  Comparison semantics.
+</ParamField>
+
+<ParamField path="startIndex" type="int" default="0">
+  Character offset in the text from which to start searching.
+</ParamField>
+
+```csharp
+// Matches "buy" but not "buyer" or "prebuy"
+[MessageHandler]
+[TextContainsWord("buy")]
+public class BuyWordHandler : MessageHandler { ... }
+```
+
+---
+
+## Combining text filters
+
+Stack multiple attributes to create AND logic. Use `FilterModifier.OrNext` on one attribute to create OR logic with the attribute that follows it.
+
+```csharp
+// Message text must start with "Order:" AND contain a digit
+[MessageHandler]
+[TextStartsWith("Order:")]
+[MessageRegex(@"\d+")]
+public class OrderWithIdHandler : MessageHandler { ... }
+```
+
+```csharp
+// Message text starts with "yes" OR "confirm"
+[MessageHandler]
+[TextStartsWith("yes", Modifiers = FilterModifier.OrNext)]
+[TextStartsWith("confirm")]
+public class ConfirmationHandler : MessageHandler { ... }
+```
+
+<Note>
+  Text filter attributes operate on `Message.Text`. Messages with no text (e.g. photos without captions) are rejected before the text comparison runs.
+</Note>
+
+---
+
+## See also
+
+- [Message filter attributes](/api/annotations/message-filters)
+- [Command filter attributes](/api/annotations/command-filters)

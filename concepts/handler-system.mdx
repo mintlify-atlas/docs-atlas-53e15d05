@@ -1,0 +1,365 @@
+---
+title: "Handler system"
+description: "How Telegrator discovers, filters, and executes handlers for incoming Telegram updates."
+keywords: ["handler", "MessageHandler", "CommandHandler", "CallbackQueryHandler", "lifecycle", "priority", "importance"]
+---
+
+Every piece of bot logic in Telegrator lives inside a **handler** — a class (or static method) that reacts to one type of Telegram update. The framework handles routing, filtering, and execution automatically; you only write the response logic.
+
+## Handler lifecycle
+
+<Steps>
+  <Step title="Registration">
+    Handlers are registered with the bot during startup, either one at a time or by scanning the entire domain:
+
+    ```csharp
+    var bot = new TelegratorClient("<TOKEN>");
+
+    // Register a single handler
+    bot.Handlers.AddHandler<StartHandler>();
+
+    // Or discover every handler in all loaded assemblies
+    bot.Handlers.CollectHandlersDomainWide();
+
+    bot.StartReceiving();
+    ```
+  </Step>
+
+  <Step title="Discovery">
+    When an update arrives the `UpdateRouter` inspects every registered handler descriptor. Each descriptor records the handler type, its update type, and all filter attributes attached to its class.
+  </Step>
+
+  <Step title="Filtering">
+    The router evaluates the filter chain on each descriptor. Only handlers whose every filter (and modifier) returns `true` for the current update proceed.
+  </Step>
+
+  <Step title="Prioritization">
+    Passing handlers are sorted first by **Importance** (type-level), then by user-defined **Priority**.
+  </Step>
+
+  <Step title="Execution">
+    The `UpdateHandlersPool` dequeues and runs each handler. Handlers are run with optional concurrency limiting via `TelegratorOptions.MaximumParallelWorkingHandlers`.
+  </Step>
+
+  <Step title="Cleanup">
+    After `Execute` returns, the handler instance is disposed and the slot in the pool is released.
+  </Step>
+</Steps>
+
+## Handler types
+
+<CardGroup cols={2}>
+  <Card title="MessageHandler" icon="message-square">
+    Handles regular text and media messages. The marker attribute is `[MessageHandler]`. Default importance is `0`.
+  </Card>
+  <Card title="CommandHandler" icon="terminal">
+    Handles messages starting with `/`. Extracts the command name and optional arguments. Default importance is `1` — higher than `MessageHandler`.
+  </Card>
+  <Card title="CallbackQueryHandler" icon="mouse-pointer">
+    Handles inline-keyboard button presses (`CallbackQuery` updates). Default importance is `0`.
+  </Card>
+  <Card title="AnyUpdateHandler" icon="layers">
+    Handles every update type. Intended for logging or catch-all logic. Default importance is `-1` — lowest of all built-in types.
+  </Card>
+  <Card title="InlineQueryHandler" icon="search">
+    Handles inline-mode queries and chosen inline results. Only **one** instance of this handler may be registered.
+  </Card>
+</CardGroup>
+
+### MessageHandler
+
+```csharp
+[MessageHandler]
+[ChatType(ChatType.Private)]
+[TextContains("hello", StringComparison.InvariantCultureIgnoreCase)]
+public class HelloHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Hello! Nice to meet you!", cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+### CommandHandler
+
+`CommandHandler` inherits from `MessageHandler` and additionally exposes:
+
+- `ReceivedCommand` — the command text without the `/` prefix.
+- `Arguments` — the words that follow the command, split by spaces.
+- `ArgumentsString` — the raw text following the command.
+
+```csharp
+[CommandHandler]
+[CommandAlias("start")]
+public class StartHandler : CommandHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply(
+            "Welcome! Use /help to see available commands.",
+            cancellationToken: cancellation);
+        return Ok;
+    }
+}
+```
+
+### CallbackQueryHandler
+
+Provides `Answer()`, `EditMessage()`, and `Responce()` helper methods.
+
+```csharp
+[CallbackQueryHandler]
+[CallbackData("option1")]
+public class Option1Handler : CallbackQueryHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<CallbackQuery> container,
+        CancellationToken cancellation)
+    {
+        await Answer("You selected Option 1!", cancellationToken: cancellation);
+        await EditMessage("You selected Option 1!");
+        return Ok;
+    }
+}
+```
+
+### AnyUpdateHandler
+
+```csharp
+[AnyUpdateHandler]
+public class LoggingHandler : AnyUpdateHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Update> container,
+        CancellationToken cancellation)
+    {
+        Console.WriteLine(
+            $"Received update: {container.HandlingUpdate.Type}");
+        return Ok;
+    }
+}
+```
+
+### InlineQueryHandler
+
+`InlineQueryHandler` dispatches to two abstract methods depending on whether the update is a query or a chosen result:
+
+```csharp
+[InlineQueryHandler]
+public class SearchHandler : InlineQueryHandler
+{
+    public override async Task<Result> Requested(
+        IHandlerContainer<InlineQuery> container,
+        CancellationToken cancellation)
+    {
+        await Answer(
+            results: BuildResults(container.ActualUpdate.Query),
+            cancellationToken: cancellation);
+        return Ok;
+    }
+
+    public override async Task<Result> Chosen(
+        IHandlerContainer<ChosenInlineResult> container,
+        CancellationToken cancellation)
+    {
+        // track selected result
+        return Ok;
+    }
+}
+```
+
+<Warning>
+  Only one `InlineQueryHandler` may be registered per bot. Registering a second one will replace the first.
+</Warning>
+
+## Importance vs Priority
+
+Two independent values control execution order.
+
+| Concept | Who sets it | Purpose |
+|---|---|---|
+| **Importance** | Framework (constructor default) | Orders handler *types* relative to each other |
+| **Priority** | Developer | Orders handlers of the same importance |
+
+The final sort key is `(Importance DESC, Priority DESC)`. Handlers registered last in the same bucket run first, so registration order also matters.
+
+**Built-in importance values:**
+
+| Handler type | Importance |
+|---|---|
+| `CommandHandler` | `1` |
+| `MessageHandler` | `0` |
+| `CallbackQueryHandler` | `0` |
+| `InlineQueryHandler` | `0` |
+| `AnyUpdateHandler` | `-1` |
+
+**Priority example:**
+
+```csharp
+[MessageHandler(Priority = 10)] // runs before handlers with Priority = 0
+public class HighPriorityHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("High-priority handler.");
+        return Ok;
+    }
+}
+
+[MessageHandler(Priority = 0)] // default
+public class NormalPriorityHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Normal-priority handler.");
+        return Ok;
+    }
+}
+```
+
+## Base class helpers
+
+Both `MessageHandler` and `BranchingMessageHandler` expose two protected methods for replying:
+
+| Method | Behaviour |
+|---|---|
+| `Reply(text, ...)` | Sends a message that **quotes** (replies to) the incoming message |
+| `Responce(text, ...)` | Sends a plain message to the same chat, without a reply reference |
+
+`CallbackQueryHandler` provides:
+
+| Method | Behaviour |
+|---|---|
+| `Answer(text, ...)` | Answers the callback query (toast or alert popup) |
+| `EditMessage(text, ...)` | Edits the message the button was attached to |
+| `Responce(text, ...)` | Sends a new message to the chat |
+
+## Implicit handlers from static methods
+
+For simple handlers or quick prototyping, you can define a static method instead of a class and register it with `AddMethod<T>()`.
+
+```csharp
+[MessageHandler]
+[TextStartsWith("/", Modifiers = FilterModifier.Not)]
+private static async Task<Result> EchoHandler(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    await container.Reply(
+        $"You said: \"{container.Input.Text}\"",
+        cancellationToken: cancellationToken);
+    return Ok;
+}
+
+[CommandHandler]
+[CommandAlias("menu")]
+private static async Task<Result> MenuHandler(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellationToken)
+{
+    var keyboard = new InlineKeyboardMarkup(new[]
+    {
+        InlineKeyboardButton.WithCallbackData("Option 1", "option1"),
+        InlineKeyboardButton.WithCallbackData("Option 2", "option2")
+    });
+    await container.Reply(
+        "Choose an option:",
+        replyMarkup: keyboard,
+        cancellationToken: cancellationToken);
+    return Ok;
+}
+
+// Registration
+bot.Handlers.AddMethod<Message>(EchoHandler);
+bot.Handlers.AddMethod<Message>(MenuHandler);
+```
+
+<Note>
+  Static method handlers accept the same filter attributes as class-based handlers. The method signature must be `Task<Result> MethodName(IHandlerContainer<T>, CancellationToken)`.
+</Note>
+
+## Branching handlers
+
+`BranchingMessageHandler` and `BranchingCommandHandler` let a single class declare multiple entry points, each with its own filters.
+
+```csharp
+[MessageHandler]
+public class ComplexHandler : BranchingMessageHandler
+{
+    [TextContains("hello")]
+    public async Task<Result> HandleGreeting(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Hello there!");
+        return Ok;
+    }
+
+    [TextContains("help")]
+    public async Task<Result> HandleHelp(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("How can I help you?");
+        return Ok;
+    }
+
+    [FromUser("John")]
+    public async Task<Result> HandleAdmin(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Admin command received!");
+        return Ok;
+    }
+}
+```
+
+For commands, `BranchingCommandHandler` exposes `ReceivedCommand`, `Arguments`, and `ArgumentsString` identically to `CommandHandler`:
+
+```csharp
+[CommandHandler]
+public class SettingsHandler : BranchingCommandHandler
+{
+    [CommandAlias("settings")]
+    public async Task<Result> ShowSettings(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply("Settings menu:");
+        return Ok;
+    }
+
+    [CommandAlias("settings", "language")]
+    public async Task<Result> SetLanguage(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        var language = Arguments.FirstOrDefault();
+        await Reply($"Language set to: {language}");
+        return Ok;
+    }
+
+    [CommandAlias("settings", "theme")]
+    public async Task<Result> SetTheme(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        var theme = Arguments.FirstOrDefault();
+        await Reply($"Theme set to: {theme}");
+        return Ok;
+    }
+}
+```
+
+Each method becomes an independent handler entry point. They share the same class instance and context but are filtered individually.

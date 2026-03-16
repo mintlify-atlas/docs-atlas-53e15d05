@@ -1,0 +1,174 @@
+---
+title: 'Callback query filter attributes'
+description: 'Attributes for filtering callback query updates from inline keyboard buttons, including data matching and inline message ID matching.'
+---
+
+Callback query filter attributes let you route inline keyboard interactions to the correct handler. They all derive from `CallbackQueryAttribute`, which targets `UpdateType.CallbackQuery` updates.
+
+## Base class
+
+### `CallbackQueryAttribute`
+
+Abstract base for callback query filter attributes.
+
+```csharp
+public abstract class CallbackQueryAttribute(params IFilter<CallbackQuery>[] filters)
+    : UpdateFilterAttribute<CallbackQuery>(filters)
+```
+
+**`AllowedTypes`** — `[UpdateType.CallbackQuery]`
+
+**`GetFilterringTarget(Update update)`** — Returns `update.CallbackQuery`.
+
+You do not apply this class directly. Use the concrete attributes or `CallbackQueryHandlerAttribute` as the handler marker.
+
+---
+
+## Handler marker
+
+### `CallbackQueryHandlerAttribute`
+
+Marks a class as a callback query handler. It passes any update that contains a `CallbackQuery`.
+
+```csharp
+public sealed class CallbackQueryHandlerAttribute(int importance = 0)
+    : UpdateHandlerAttribute<CallbackQueryHandler>(UpdateType.CallbackQuery, importance)
+```
+
+<ParamField path="importance" type="int" default="0">
+  Handler priority. Higher values are evaluated first when multiple handlers match.
+</ParamField>
+
+```csharp
+[CallbackQueryHandler]
+public class MyCallbackHandler : CallbackQueryHandler
+{
+    public override async Task Handle()
+    {
+        await Answer();
+    }
+}
+```
+
+---
+
+## Filter attributes
+
+### `CallbackDataAttribute`
+
+Filters callback queries whose `Data` field exactly equals the given string.
+
+```csharp
+public class CallbackDataAttribute(string data) : CallbackQueryAttribute
+```
+
+<ParamField path="data" type="string" required>
+  The exact callback data string to match against `CallbackQuery.Data`.
+</ParamField>
+
+```csharp
+[CallbackQueryHandler]
+[CallbackData("confirm_purchase")]
+public class ConfirmPurchaseHandler : CallbackQueryHandler
+{
+    public override async Task Handle()
+    {
+        await Answer("Purchase confirmed!", showAlert: true);
+    }
+}
+```
+
+---
+
+### `CallbackInlineIdAttribute`
+
+Filters callback queries that belong to a specific inline message, identified by its `InlineMessageId`.
+
+```csharp
+public class CallbackInlineIdAttribute(string inlineMessageId) : CallbackQueryAttribute
+```
+
+<ParamField path="inlineMessageId" type="string" required>
+  The inline message ID to match against `CallbackQuery.InlineMessageId`.
+</ParamField>
+
+```csharp
+[CallbackQueryHandler]
+[CallbackInlineId("some-inline-message-id")]
+public class InlineMessageCallbackHandler : CallbackQueryHandler { ... }
+```
+
+---
+
+## Using text filters on callback data
+
+You can combine `CallbackQueryHandlerAttribute` with message text filter attributes to perform prefix, suffix, or substring matching on the `Data` string. Because the filter pipeline runs against the callback query's data, attach text filters as additional attributes:
+
+```csharp
+// Handles all callback data starting with "action:"
+[CallbackQueryHandler]
+[TextStartsWith("action:")]
+public class ActionCallbackHandler : CallbackQueryHandler
+{
+    public override async Task Handle()
+    {
+        // TypeData returns Data, ChatInstance, or GameShortName
+        string action = TypeData.Substring(7);
+        await Answer($"Executing action: {action}");
+    }
+}
+```
+
+---
+
+## Inline keyboard example
+
+```csharp
+// Sending a message with an inline keyboard
+[CommandHandler]
+[CommandAllias("buy")]
+public class BuyCommandHandler : CommandHandler
+{
+    public override async Task Handle()
+    {
+        var keyboard = new InlineKeyboardMarkup(new[]
+        {
+            InlineKeyboardButton.WithCallbackData("Confirm", "confirm_purchase"),
+            InlineKeyboardButton.WithCallbackData("Cancel",  "cancel_purchase")
+        });
+
+        await Responce("Confirm your purchase:", replyMarkup: keyboard);
+    }
+}
+
+// Handling the confirmation button
+[CallbackQueryHandler]
+[CallbackData("confirm_purchase")]
+public class ConfirmPurchaseHandler : CallbackQueryHandler
+{
+    public override async Task Handle()
+    {
+        await EditMessage("Purchase confirmed!");
+        await Answer();
+    }
+}
+
+// Handling the cancel button
+[CallbackQueryHandler]
+[CallbackData("cancel_purchase")]
+public class CancelPurchaseHandler : CallbackQueryHandler
+{
+    public override async Task Handle()
+    {
+        await EditMessage("Purchase cancelled.");
+        await Answer();
+    }
+}
+```
+
+---
+
+## See also
+
+- [Message filter attributes](/api/annotations/message-filters)
+- [State filter attributes](/api/annotations/state-filters)

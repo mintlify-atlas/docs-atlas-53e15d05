@@ -1,0 +1,141 @@
+---
+title: 'Execution attributes'
+description: 'Attributes that attach pre- and post-processors to handler classes without requiring the handler to implement the processor interfaces directly.'
+---
+
+## BeforeExecutionAttribute\<T\>
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false)]
+public class BeforeExecutionAttribute<T> : Attribute where T : IPreProcessor
+{
+    public Type ProcessorType => typeof(T);
+}
+```
+
+Apply `[BeforeExecution<T>]` to a handler class to register a pre-processor that runs before the handler body. `T` must implement `IPreProcessor`.
+
+<ResponseField name="ProcessorType" type="Type">
+  The `System.Type` of the pre-processor. Resolved at runtime and used by the framework to instantiate and invoke the processor.
+</ResponseField>
+
+## AfterExecutionAttribute\<T\>
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false)]
+public class AfterExecutionAttribute<T> : Attribute where T : IPostProcessor
+{
+    public Type ProcessorType => typeof(T);
+}
+```
+
+Apply `[AfterExecution<T>]` to a handler class to register a post-processor that runs after the handler body. `T` must implement `IPostProcessor`.
+
+<ResponseField name="ProcessorType" type="Type">
+  The `System.Type` of the post-processor. Resolved at runtime and used by the framework to instantiate and invoke the processor.
+</ResponseField>
+
+## How they wire up processors
+
+When the framework prepares to invoke a handler, it inspects the handler's class for `[BeforeExecution<T>]` and `[AfterExecution<T>]` attributes. For each attribute found, it resolves the processor type and calls the corresponding method in the following order:
+
+1. `BeforeExecution` — if it returns a fault, execution stops here.
+2. Handler body (`HandleAsync`).
+3. `AfterExecution` — called regardless of whether the handler succeeded.
+
+<Note>
+  Both attributes are declared with `AllowMultiple = false`, so each handler class accepts at most one `[BeforeExecution<T>]` and one `[AfterExecution<T>]` attribute at a time.
+</Note>
+
+## Applying both attributes
+
+```csharp
+public class AuthPreProcessor : IPreProcessor
+{
+    public Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        long? userId = container.Update.Message?.From?.Id;
+
+        if (userId is null || !IsAuthorized(userId.Value))
+            return Task.FromResult(Result.Fault());
+
+        return Task.FromResult(Result.Ok());
+    }
+
+    private static bool IsAuthorized(long userId)
+    {
+        // Replace with your authorization logic
+        return userId != 0;
+    }
+}
+
+public class AuditPostProcessor : IPostProcessor
+{
+    public Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        Console.WriteLine(
+            $"[AUDIT] Handler completed for user {container.Update.Message?.From?.Id}");
+        return Task.FromResult(Result.Ok());
+    }
+}
+
+[BeforeExecution<AuthPreProcessor>]
+[AfterExecution<AuditPostProcessor>]
+public class SecureHandler : MessageHandler
+{
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            "You are authorized.");
+    }
+}
+```
+
+## Handler implementing interfaces directly
+
+As an alternative to attributes, a handler class can implement `IPreProcessor` and/or `IPostProcessor` directly. The framework detects the interfaces on the handler type and calls them without requiring any attribute.
+
+```csharp
+// No attributes needed — the framework detects the implemented interfaces
+public class SelfAwareHandler : MessageHandler, IPreProcessor, IPostProcessor
+{
+    public Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        if (container.Update.Message?.Text is null)
+            return Task.FromResult(Result.Fault());
+
+        return Task.FromResult(Result.Ok());
+    }
+
+    public Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        Console.WriteLine($"Handler finished for update {container.Update.Id}");
+        return Task.FromResult(Result.Ok());
+    }
+
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            "Handled.");
+    }
+}
+```
+
+<Tip>
+  Use attributes when you want to share a processor across several handlers. Implement the interfaces directly on the handler when the logic is specific to that handler alone.
+</Tip>
+
+## See also
+
+- [IPreProcessor](/api/aspects/ipreprocessor)
+- [IPostProcessor](/api/aspects/ipostprocessor)

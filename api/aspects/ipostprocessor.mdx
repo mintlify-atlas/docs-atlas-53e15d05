@@ -1,0 +1,149 @@
+---
+title: 'IPostProcessor'
+description: 'Interface for executing logic after a handler runs. Use it for metrics collection, logging, cleanup, and other cross-cutting concerns.'
+---
+
+## Interface declaration
+
+```csharp
+public interface IPostProcessor
+{
+    Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken);
+}
+```
+
+`IPostProcessor` is in the `Telegrator.Aspects` namespace.
+
+## Method
+
+### AfterExecution
+
+<ParamField path="container" type="IHandlerContainer" required>
+  The handler container holding the current update and execution context. Use it to access the incoming update, the bot client, and any state associated with the completed request.
+</ParamField>
+
+<ParamField path="cancellationToken" type="CancellationToken" required>
+  Token to observe for cancellation requests.
+</ParamField>
+
+<ResponseField name="Result" type="Task<Result>">
+  Return `Result.Ok()` to signal that post-processing succeeded. Return `Result.Fault()` to signal an error. Unlike `IPreProcessor`, a fault result here does not stop anything — the handler has already run. The value is recorded as the final execution result.
+</ResponseField>
+
+<Note>
+  `AfterExecution` is always called after the handler body completes, even if the handler itself encountered an error. You cannot use it to prevent execution.
+</Note>
+
+## Two ways to attach a post-processor
+
+### Self-processing
+
+Implement `IPostProcessor` directly on your handler class so the handler logs or records its own outcome.
+
+```csharp
+public class EchoHandler : MessageHandler, IPostProcessor
+{
+    public Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        Console.WriteLine(
+            $"[{DateTime.UtcNow:O}] EchoHandler finished for update {container.Update.Id}");
+        return Task.FromResult(Result.Ok());
+    }
+
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            container.Update.Message.Text ?? "(no text)");
+    }
+}
+```
+
+### Typed processing via attribute
+
+Create a standalone class that implements `IPostProcessor` and wire it to a handler using `[AfterExecution<T>]`.
+
+```csharp
+public class MetricsPostProcessor : IPostProcessor
+{
+    private static int _totalHandled = 0;
+
+    public Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        int count = Interlocked.Increment(ref _totalHandled);
+        Console.WriteLine($"Total updates handled: {count}");
+        return Task.FromResult(Result.Ok());
+    }
+}
+
+[AfterExecution<MetricsPostProcessor>]
+public class MyHandler : MessageHandler
+{
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            "Done!");
+    }
+}
+```
+
+## Combining pre and post processors
+
+A handler can implement or reference both interfaces to bracket execution with setup and teardown logic:
+
+```csharp
+public class TimingPreProcessor : IPreProcessor
+{
+    // Store start time keyed by update ID
+    internal static readonly Dictionary<int, long> StartTimes = new();
+
+    public Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        StartTimes[container.Update.Id] = Stopwatch.GetTimestamp();
+        return Task.FromResult(Result.Ok());
+    }
+}
+
+public class TimingPostProcessor : IPostProcessor
+{
+    public Task<Result> AfterExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken)
+    {
+        if (TimingPreProcessor.StartTimes.TryGetValue(container.Update.Id, out long start))
+        {
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            double ms = elapsed * 1000.0 / Stopwatch.Frequency;
+            Console.WriteLine($"Update {container.Update.Id} processed in {ms:F2} ms");
+            TimingPreProcessor.StartTimes.Remove(container.Update.Id);
+        }
+        return Task.FromResult(Result.Ok());
+    }
+}
+
+[BeforeExecution<TimingPreProcessor>]
+[AfterExecution<TimingPostProcessor>]
+public class TimedHandler : MessageHandler
+{
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            "Processed.");
+    }
+}
+```
+
+## See also
+
+- [IPreProcessor](/api/aspects/ipreprocessor) — runs before handler execution
+- [Execution attributes](/api/aspects/execution-attributes) — `[BeforeExecution<T>]` and `[AfterExecution<T>]`

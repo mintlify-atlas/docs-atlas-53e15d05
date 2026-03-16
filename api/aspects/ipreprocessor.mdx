@@ -1,0 +1,162 @@
+---
+title: 'IPreProcessor'
+description: 'Interface for executing logic before a handler runs. Use it for validation, rate limiting, authorization, and other cross-cutting concerns.'
+---
+
+## Interface declaration
+
+```csharp
+public interface IPreProcessor
+{
+    Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default);
+}
+```
+
+`IPreProcessor` is in the `Telegrator.Aspects` namespace.
+
+## Method
+
+### BeforeExecution
+
+<ParamField path="container" type="IHandlerContainer" required>
+  The handler container holding the current update and execution context. Use it to access the incoming update, the bot client, and any state associated with the current request.
+</ParamField>
+
+<ParamField path="cancellationToken" type="CancellationToken">
+  Token to observe for cancellation requests. Defaults to `CancellationToken.None`.
+</ParamField>
+
+<ResponseField name="Result" type="Task<Result>">
+  Return `Result.Ok()` to allow execution to continue. Return `Result.Fault()` (or any fault result) to stop the handler from running. The framework checks this return value before invoking the handler body.
+</ResponseField>
+
+<Note>
+  A fault result from `BeforeExecution` cancels the handler entirely — the handler body and any registered post-processors are not invoked.
+</Note>
+
+## Two ways to attach a pre-processor
+
+### Self-processing
+
+Implement `IPreProcessor` directly on your handler class. The handler validates itself before its own execution.
+
+```csharp
+public class EchoHandler : MessageHandler, IPreProcessor
+{
+    public Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        // Handler will only run when the message has text
+        if (container.Update.Message?.Text is null)
+            return Task.FromResult(Result.Fault());
+
+        return Task.FromResult(Result.Ok());
+    }
+
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            container.Update.Message.Text!);
+    }
+}
+```
+
+### Typed processing via attribute
+
+Create a standalone class that implements `IPreProcessor` and wire it to a handler using `[BeforeExecution<T>]`. This keeps the processor reusable across multiple handlers.
+
+```csharp
+public class RateLimitPreProcessor : IPreProcessor
+{
+    private static readonly Dictionary<long, DateTime> _lastRequest = new();
+    private static readonly TimeSpan _minInterval = TimeSpan.FromSeconds(1);
+
+    public Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        long userId = container.Update.Message?.From?.Id ?? 0;
+
+        if (_lastRequest.TryGetValue(userId, out DateTime last))
+        {
+            if (DateTime.UtcNow - last < _minInterval)
+                return Task.FromResult(Result.Fault()); // Too soon — stop execution
+        }
+
+        _lastRequest[userId] = DateTime.UtcNow;
+        return Task.FromResult(Result.Ok());
+    }
+}
+
+[BeforeExecution<RateLimitPreProcessor>]
+public class MyHandler : MessageHandler
+{
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        await container.Client.SendMessage(
+            container.Update.Message!.Chat.Id,
+            "Request processed.");
+    }
+}
+```
+
+## Validation example
+
+A pre-processor that checks whether the incoming message contains a non-empty text payload:
+
+```csharp
+public class RequireTextPreProcessor : IPreProcessor
+{
+    public Task<Result> BeforeExecution(
+        IHandlerContainer container,
+        CancellationToken cancellationToken = default)
+    {
+        string? text = container.Update.Message?.Text;
+
+        if (string.IsNullOrWhiteSpace(text))
+            return Task.FromResult(Result.Fault());
+
+        return Task.FromResult(Result.Ok());
+    }
+}
+
+[BeforeExecution<RequireTextPreProcessor>]
+public class ProcessTextHandler : MessageHandler
+{
+    protected override async Task HandleAsync(IHandlerContainer container)
+    {
+        string text = container.Update.Message!.Text!;
+        await container.Client.SendMessage(
+            container.Update.Message.Chat.Id,
+            $"You said: {text}");
+    }
+}
+```
+
+## Thread safety
+
+A single processor instance may be called concurrently when multiple updates arrive at the same time. If your processor holds mutable state (such as the `_lastRequest` dictionary in the rate-limiting example above), protect it with a lock or use a thread-safe collection.
+
+```csharp
+private static readonly object _lock = new();
+
+public Task<Result> BeforeExecution(
+    IHandlerContainer container,
+    CancellationToken cancellationToken = default)
+{
+    lock (_lock)
+    {
+        // safe access to shared state
+    }
+    return Task.FromResult(Result.Ok());
+}
+```
+
+## See also
+
+- [IPostProcessor](/api/aspects/ipostprocessor) — runs after handler execution
+- [Execution attributes](/api/aspects/execution-attributes) — `[BeforeExecution<T>]` and `[AfterExecution<T>]`

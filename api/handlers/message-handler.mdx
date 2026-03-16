@@ -1,0 +1,173 @@
+---
+title: "MessageHandler"
+description: "Abstract base class for handlers that process incoming Telegram messages."
+---
+
+## Overview
+
+`MessageHandler` is the foundation for handlers that respond to regular chat messages. It provides `Reply()` and `Responce()` helpers so you can send messages without manually calling `Client.SendMessage()`.
+
+```
+UpdateHandlerBase
+  └── AbstractUpdateHandler<Message>
+        └── MessageHandler
+```
+
+To register a class as a message handler, apply the `[MessageHandler]` attribute.
+
+---
+
+## Registration attribute
+
+### `[MessageHandler]`
+
+```csharp
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+public class MessageHandlerAttribute(int importance = 0)
+    : UpdateHandlerAttribute<MessageHandler>(UpdateType.Message, importance)
+```
+
+The attribute passes when the incoming `Update` contains a non-null `Message`. Apply additional filter attributes on the same class to narrow which messages the handler receives.
+
+<ParamField path="importance" type="int">
+  Execution priority within the `Message` handler pool. Higher values run before lower values. Defaults to `0`.
+</ParamField>
+
+---
+
+## Abstract method
+
+```csharp
+public abstract Task<Result> Execute(
+    IHandlerContainer<Message> container,
+    CancellationToken cancellation
+);
+```
+
+Override this method to implement your handling logic. Return `Result.Ok()` to signal successful execution.
+
+---
+
+## Protected properties
+
+These properties are inherited from `AbstractUpdateHandler<Message>` and are available inside `Execute`.
+
+<ResponseField name="Input" type="Message">
+  The `Message` being handled. Shorthand for `Container.ActualUpdate`.
+</ResponseField>
+
+<ResponseField name="Container" type="IHandlerContainer&lt;Message&gt;">
+  The full handler container, providing access to `Client`, `StateStorage`, `CompletedFilters`, and more.
+</ResponseField>
+
+<ResponseField name="Client" type="ITelegramBotClient">
+  The Telegram bot client. Use this for any API call not covered by the helper methods.
+</ResponseField>
+
+<ResponseField name="HandlingUpdate" type="Update">
+  The raw `Update` object. Useful when you need to inspect fields outside of `Message`.
+</ResponseField>
+
+<ResponseField name="ExtraData" type="Dictionary&lt;string, object&gt;">
+  Arbitrary data placed by filters or earlier pipeline stages, keyed by string.
+</ResponseField>
+
+<ResponseField name="CompletedFilters" type="CompletedFiltersList">
+  The filter instances that passed. Use `CompletedFilters.Get<TAttribute>(index)` to read data extracted by collectible filters.
+</ResponseField>
+
+<ResponseField name="StateStorage" type="IStateStorage">
+  The bot's state storage. Supports `GetAsync<T>`, `SetAsync<T>`, and `DeleteAsync`.
+</ResponseField>
+
+---
+
+## Protected helper methods
+
+### `Reply()`
+
+Sends a message to the current chat **as a reply** to `Input` (automatically sets `ReplyParameters`).
+
+```csharp
+protected async Task<Message> Reply(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    ReplyMarkup? replyMarkup = null,
+    LinkPreviewOptions? linkPreviewOptions = null,
+    int? messageThreadId = null,
+    IEnumerable<MessageEntity>? entities = null,
+    bool disableNotification = false,
+    bool protectContent = false,
+    string? messageEffectId = null,
+    string? businessConnectionId = null,
+    bool allowPaidBroadcast = false,
+    int? directMessageTopicId = null,
+    SuggestedPostParameters? suggestedPostParameters = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+### `Responce()`
+
+Sends a message to the current chat without automatically quoting `Input`. Optionally pass `replyParameters` to quote a specific message.
+
+```csharp
+protected async Task<Message> Responce(
+    string text,
+    ParseMode parseMode = ParseMode.None,
+    ReplyParameters? replyParameters = null,
+    ReplyMarkup? replyMarkup = null,
+    LinkPreviewOptions? linkPreviewOptions = null,
+    int? messageThreadId = null,
+    IEnumerable<MessageEntity>? entities = null,
+    bool disableNotification = false,
+    bool protectContent = false,
+    string? messageEffectId = null,
+    string? businessConnectionId = null,
+    bool allowPaidBroadcast = false,
+    int? directMessageTopicId = null,
+    SuggestedPostParameters? suggestedPostParameters = null,
+    CancellationToken cancellationToken = default
+)
+```
+
+---
+
+## BranchingMessageHandler variant
+
+For cases where a single class needs multiple independent handler branches (each with its own filter attributes), inherit from `BranchingMessageHandler` instead. See the [Branching Handlers](/api/handlers/branching-handlers) page for details.
+
+```csharp
+public abstract class BranchingMessageHandler() : BranchingUpdateHandler<Message>(UpdateType.Message)
+```
+
+`BranchingMessageHandler` exposes the same `Reply()` and `Responce()` helpers.
+
+---
+
+## Usage example
+
+```csharp
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using Telegrator.Handlers;
+using Telegrator.Attributes;
+using Telegrator.Filters.Text; // [ContainsText]
+
+[MessageHandler]
+[ContainsText("hello")]
+public class HelloHandler : MessageHandler
+{
+    public override async Task<Result> Execute(
+        IHandlerContainer<Message> container,
+        CancellationToken cancellation)
+    {
+        await Reply(
+            $"Hey {Input.From?.FirstName}, hello to you too!",
+            parseMode: ParseMode.Html,
+            cancellationToken: cancellation);
+
+        return Result.Ok();
+    }
+}
+```
