@@ -1,0 +1,169 @@
+{
+  "projectType": "framework",
+  "projectName": "Telegrator",
+  "projectDescription": "A modern C# framework for building Telegram bots with aspect-oriented design, mediator-based dispatching, and declarative filter attributes.",
+  "theme": "maple",
+  "primaryColor": "#816672",
+  "lightColor": "#2a303d",
+  "darkColor": "#e1e0df",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/handler-system",
+              "concepts/filter-system",
+              "concepts/state-management",
+              "concepts/update-routing",
+              "concepts/aspects"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/commands",
+              "guides/callback-queries",
+              "guides/awaiting-mechanism",
+              "guides/branching-handlers",
+              "guides/method-handlers",
+              "guides/custom-filters",
+              "guides/hosting",
+              "guides/webhook"
+            ]
+          },
+          {
+            "group": "Packages",
+            "pages": [
+              "packages/telegrator-hosting",
+              "packages/telegrator-hosting-web",
+              "packages/telegrator-redis-state",
+              "packages/telegrator-localized"
+            ]
+          },
+          {
+            "group": "Best Practices",
+            "pages": [
+              "best-practices/project-organization",
+              "best-practices/testing",
+              "best-practices/performance",
+              "best-practices/error-handling"
+            ]
+          },
+          {
+            "group": "FAQ & Troubleshooting",
+            "pages": [
+              "troubleshooting/common-issues",
+              "troubleshooting/debugging"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core API",
+            "pages": [
+              "api/telegrator-client",
+              "api/telegrator-options",
+              "api/ihandler-container"
+            ]
+          },
+          {
+            "group": "Handlers",
+            "pages": [
+              "api/handlers/message-handler",
+              "api/handlers/command-handler",
+              "api/handlers/callback-query-handler",
+              "api/handlers/any-update-handler",
+              "api/handlers/inline-query-handler",
+              "api/handlers/branching-handlers"
+            ]
+          },
+          {
+            "group": "Annotations & Filters",
+            "pages": [
+              "api/annotations/message-filters",
+              "api/annotations/text-filters",
+              "api/annotations/sender-filters",
+              "api/annotations/chat-filters",
+              "api/annotations/command-filters",
+              "api/annotations/state-filters",
+              "api/annotations/callback-filters"
+            ]
+          },
+          {
+            "group": "State Management",
+            "pages": [
+              "api/states/state-machine",
+              "api/states/enum-state",
+              "api/states/numeric-state",
+              "api/states/string-state"
+            ]
+          },
+          {
+            "group": "Aspects",
+            "pages": [
+              "api/aspects/ipreprocessor",
+              "api/aspects/ipostprocessor",
+              "api/aspects/execution-attributes"
+            ]
+          },
+          {
+            "group": "Hosting",
+            "pages": [
+              "api/hosting/telegram-bot-host",
+              "api/hosting/telegram-bot-web-host",
+              "api/hosting/hosted-bot-info"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Aspect-oriented handler design with declarative filter attributes",
+    "Mediator-based update dispatching through UpdateRouter",
+    "Built-in state management for multi-step conversations (enum, numeric, string states)",
+    "Flexible filter system with AND/OR/NOT combinators",
+    "Awaiting mechanism to pause handlers and wait for user responses",
+    "Branching handlers with multiple entry points in a single class",
+    "Pre/post execution processors (IPreProcessor, IPostProcessor)",
+    "Console, ASP.NET Core hosting, and webhook deployment support",
+    "Implicit handlers from plain static methods",
+    "Redis state storage extension and localization support"
+  ],
+  "publicApiSurface": [
+    "TelegratorClient",
+    "TelegratorOptions",
+    "MessageHandler / BranchingMessageHandler",
+    "CommandHandler / BranchingCommandHandler",
+    "CallbackQueryHandler",
+    "AnyUpdateHandler",
+    "InlineQueryHandler",
+    "IHandlerContainer<T>",
+    "FilterAnnotation<T>",
+    "IPreProcessor / IPostProcessor",
+    "TelegramBotHost (Telegrator.Hosting)",
+    "TelegramBotWebHost (Telegrator.Hosting.Web)",
+    "StateStorage.GetStateMachine<T>()",
+    "[MessageHandler], [CommandHandler], [CallbackQueryHandler], [AnyUpdateHandler]",
+    "[TextContains], [TextStartsWith], [MessageRegex]",
+    "[FromUserId], [FromUser], [FromUsername]",
+    "[ChatType], [Mentioned], [HasReply]",
+    "[CommandAlias]",
+    "[State<T>], [NumericState], [StringState]",
+    "[BeforeExecution<T>], [AfterExecution<T>]"
+  ]
+}
